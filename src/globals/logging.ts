@@ -702,6 +702,7 @@ const _subLogger = <TConfig extends Config = Config>(
         const logMessage = {
           id: v4(),
           environment: context.constants.environment,
+          systemName: context.config.systemName,
           datetime: new Date(),
           logLevel,
           message,

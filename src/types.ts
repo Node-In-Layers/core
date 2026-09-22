@@ -756,6 +756,10 @@ export type LogMessage<
    */
   environment: string
   /**
+   * The system that produced this log.
+   */
+  systemName: string
+  /**
    * A stack of ids that get added on and removed. Useful for tracing
    * throughout a system. The first ones, are the oldest, and the last ones are the newest.
    */

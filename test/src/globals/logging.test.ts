@@ -29,6 +29,7 @@ const _getMockLogger = (context = undefined) => {
   context = merge(
     {
       config: {
+        systemName: 'test-system',
         [CoreNamespace.root]: {
           logging: {
             logLevel: LogLevelNames.trace,
@@ -73,6 +74,7 @@ describe('/src/globals/logging.ts', () => {
         message: 'Test message',
         logger: 'test:domain:layer:function',
         environment: 'test',
+        systemName: 'test-system',
       }
       consoleLogSimple(logMessage)
       assert.isTrue(consoleSpy.calledOnce)
@@ -102,6 +104,7 @@ describe('/src/globals/logging.ts', () => {
         message: 'Test message',
         logger: 'test',
         environment: 'test',
+        systemName: 'test-system',
         ids: [{ key1: 'value1' }, { key2: 'value2' }],
       }
       consoleLogFull(logMessage)
@@ -120,6 +123,7 @@ describe('/src/globals/logging.ts', () => {
         message: 'Test message',
         logger: 'test',
         environment: 'test',
+        systemName: 'test-system',
       }
       consoleLogFull(logMessage)
       assert.isTrue(consoleSpy.calledOnce)
@@ -149,6 +153,7 @@ describe('/src/globals/logging.ts', () => {
         message: 'Test message',
         logger: 'test',
         environment: 'test',
+        systemName: 'test-system',
         extra: 'data',
       }
       consoleLogJson(logMessage)
@@ -160,6 +165,7 @@ describe('/src/globals/logging.ts', () => {
         logger: 'test',
         message: 'Test message',
         environment: 'test',
+        systemName: 'test-system',
         extra: 'data',
       })
       assert.equal(consoleSpy.firstCall.args[0], expectedJson)
@@ -185,6 +191,7 @@ describe('/src/globals/logging.ts', () => {
     it('should send log message via TCP with retries on success', async () => {
       const context = {
         config: {
+          systemName: 'test-system',
           [CoreNamespace.root]: {
             logging: {
               tcpLoggingOptions: {
@@ -200,6 +207,7 @@ describe('/src/globals/logging.ts', () => {
         id: '123',
         message: 'Test',
         logLevel: LogLevelNames.info,
+        systemName: 'test-system',
       }
       await logMethod(logMessage)
       assert.isTrue(axiosStub.calledOnce)
@@ -214,6 +222,7 @@ describe('/src/globals/logging.ts', () => {
     it('should retry up to MAX_LOGGING_ATTEMPTS on failure', async () => {
       const context = {
         config: {
+          systemName: 'test-system',
           [CoreNamespace.root]: {
             logging: {
               tcpLoggingOptions: { url: 'http://test.com', headers: {} },
@@ -230,6 +239,7 @@ describe('/src/globals/logging.ts', () => {
         id: '123',
         message: 'Test',
         logLevel: LogLevelNames.info,
+        systemName: 'test-system',
       }
       await logMethod(logMessage)
       assert.equal(axiosInstance.callCount, 5) // MAX_LOGGING_ATTEMPTS
@@ -271,6 +281,7 @@ describe('/src/globals/logging.ts', () => {
       const customLogger = { getLogger: sinon.stub().returns({ custom: true }) }
       const context = {
         config: {
+          systemName: 'test-system',
           [CoreNamespace.root]: {
             logging: { customLogger, logLevel: LogLevelNames.info },
           },
@@ -289,6 +300,7 @@ describe('/src/globals/logging.ts', () => {
     it('should fall back to compositeLogger with logFormat', () => {
       const context = {
         config: {
+          systemName: 'test-system',
           [CoreNamespace.root]: {
             logging: {
               logFormat: LogFormat.simple,
@@ -307,6 +319,7 @@ describe('/src/globals/logging.ts', () => {
     it('should handle array of log formats in standardLogger', async () => {
       const context = {
         config: {
+          systemName: 'test-system',
           [CoreNamespace.root]: {
             logging: {
               logFormat: [
@@ -400,6 +413,7 @@ describe('/src/globals/logging.ts', () => {
         })
         rootLogger.info('Test')
         assert.equal(mockLogMethod.firstCall.args[0].extra, 'data')
+        assert.equal(mockLogMethod.firstCall.args[0].systemName, 'test-system')
       })
 
       it('should swallow synchronous log sink failures and still call other sinks', () => {
@@ -1221,6 +1235,7 @@ describe('/src/globals/logging.ts', () => {
       it('should throw for custom format without override', () => {
         const context = {
           config: {
+            systemName: 'test-system',
             [CoreNamespace.root]: { logging: { logFormat: LogFormat.custom } },
           },
         } as CommonContext
@@ -1233,6 +1248,7 @@ describe('/src/globals/logging.ts', () => {
       it('should throw for unsupported format', () => {
         const context = {
           config: {
+            systemName: 'test-system',
             [CoreNamespace.root]: { logging: { logFormat: 'invalid' as any } },
           },
         } as CommonContext
@@ -1246,6 +1262,7 @@ describe('/src/globals/logging.ts', () => {
       it('should throw for explicitly unsupported log format', () => {
         const context = {
           config: {
+            systemName: 'test-system',
             [CoreNamespace.root]: {
               logging: {
                 logFormat: 'bogus' as LogFormat,

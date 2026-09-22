@@ -26,6 +26,7 @@ const FRAMEWORK_OTEL_LOG_KEYS = new Set([
   'id',
   'logger',
   'environment',
+  'systemName',
   'logLevel',
   'message',
   'datetime',
@@ -161,6 +162,7 @@ export const logMessageToOtelAttributes = <TConfig extends Config = Config>(
     id: logMessage.id,
     logger: logMessage.logger,
     environment: logMessage.environment,
+    systemName: logMessage.systemName,
     logLevel: logMessage.logLevel,
     message: logMessage.message,
     datetime:

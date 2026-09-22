@@ -38,6 +38,7 @@ describe('/src/otel/internal-libs.ts', () => {
           id: 'log-1',
           logger: 'domain:features:fn',
           environment: 'unit-test',
+          systemName: 'test-system',
           logLevel: LogLevelNames.info,
           datetime: new Date('2020-01-01T00:00:00.000Z'),
           message: 'hello',
@@ -47,6 +48,7 @@ describe('/src/otel/internal-libs.ts', () => {
         context as any
       )
       assert.equal(attrs.id_requestId, long)
+      assert.equal(attrs.systemName, 'test-system')
       assert.isOk(attrs.args)
       const uncappedLen = JSON.stringify({ payload: long }).length
       const argsJson = JSON.stringify(attrs.args)
@@ -59,6 +61,7 @@ describe('/src/otel/internal-libs.ts', () => {
           id: 'log-2',
           logger: 'd:f:fn',
           environment: 'unit-test',
+          systemName: 'test-system',
           logLevel: LogLevelNames.debug,
           datetime: new Date(),
           message: 'wrap',
