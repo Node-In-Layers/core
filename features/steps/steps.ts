@@ -10,8 +10,7 @@ import { NodeSDK } from '@opentelemetry/sdk-node'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
 import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs'
-import { metrics, trace } from '@opentelemetry/api'
-import { logs } from '@opentelemetry/api-logs'
+import { logs, metrics, trace } from '@opentelemetry/api'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs/promises'
@@ -36,9 +35,8 @@ const collectorLogPath = path.join(collectorDir, 'features-otel.json')
 
 /**
  * NodeSDK.shutdown() shuts providers but does not unregister @opentelemetry/api globals.
- * In particular, api-logs ignores a second setGlobalLoggerProvider if a global already
- * exists, so the next scenario would keep using a shut-down logger provider and export
- * nothing. Clearing globals after shutdown makes back-to-back @otel scenarios reliable.
+ * logs.disable() drops a shut-down logger provider so the next scenario can register
+ * a new one. Clearing globals after shutdown makes back-to-back @otel scenarios reliable.
  */
 const resetOpenTelemetryApiGlobals = (): void => {
   trace.disable()
@@ -397,11 +395,11 @@ Before({ tags: '@otel', timeout: 10_000 }, async function () {
       url: 'http://localhost:4318/v1/traces',
     }),
     logRecordProcessors: [
-      new BatchLogRecordProcessor(
-        new OTLPLogExporter({
+      new BatchLogRecordProcessor({
+        exporter: new OTLPLogExporter({
           url: 'http://localhost:4318/v1/logs',
-        })
-      ),
+        }),
+      }),
     ],
   })
   await this.sdk.start()

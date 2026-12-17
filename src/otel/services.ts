@@ -28,7 +28,6 @@ import type {
   OtelServices,
   OtelTraceService,
   RunWithTraceAndMetricsOptions,
-  SpanContextLike,
   SpanWrappable,
 } from './types.js'
 
@@ -74,6 +73,7 @@ type CachedOtelApi = {
   trace: OtelTraceApi
   metrics: OtelMetricsApi
   context: OtelContextApi
+  logs: OtelLogsApi
 }
 
 type OtelLogEmitRecord = {
@@ -81,15 +81,11 @@ type OtelLogEmitRecord = {
   severityNumber?: number
   severityText?: string
   attributes?: Record<string, unknown>
-  traceId?: string
-  spanId?: string
+  context?: unknown
 }
 type OtelLogger = { emit: (record: OtelLogEmitRecord) => void }
 type OtelLogsApi = {
   getLogger: (name: string, version?: string) => OtelLogger
-}
-type CachedOtelLogsApi = {
-  logs: OtelLogsApi
 }
 
 const SPAN_STATUS_ERROR = 2
@@ -152,27 +148,13 @@ export const create = (context: ServicesContext<Config>): OtelServices => {
     const api = await import('@opentelemetry/api').then(m => {
       return m as unknown as CachedOtelApi
     })
-    const logsApi = await import('@opentelemetry/api-logs').then(m => {
-      return m as unknown as CachedOtelLogsApi
-    })
     return {
       api,
-      logsApi,
     }
   })
 
   const setupOtel = async (): Promise<void> => {
     await _otelApis.initialize()
-  }
-
-  const _getActiveSpanContext = (): SpanContextLike | undefined => {
-    const cached = _otelApis.getInstance()
-    const active = cached?.api.trace?.getActiveSpan?.()
-    const spanContext = active?.spanContext?.()
-    if (spanContext?.traceId && spanContext?.spanId) {
-      return { traceId: spanContext.traceId, spanId: spanContext.spanId }
-    }
-    return undefined
   }
 
   const _endSpanWithStatus = (
@@ -377,18 +359,16 @@ export const create = (context: ServicesContext<Config>): OtelServices => {
       return
     }
     const api = _otelApis.getInstance()
-    if (!api?.logsApi.logs) {
+    if (!api?.api.logs) {
       return
     }
-    const logger = api.logsApi.logs.getLogger(_getServiceName(), _getVersion())
-    const spanContext = _getActiveSpanContext()
+    const logger = api.api.logs.getLogger(_getServiceName(), _getVersion())
     logger.emit({
       body: record.body,
       severityNumber: record.severityNumber,
       severityText: record.severityText,
       attributes: record.attributes,
-      traceId: spanContext?.traceId,
-      spanId: spanContext?.spanId,
+      context: api.api.context.active(),
     })
   }
 

@@ -1,7 +1,7 @@
 {
   "name": "@node-in-layers/core",
   "type": "module",
-  "version": "1.18.3",
+  "version": "1.19.0",
   "description": "The core library for the Node In Layers rapid web development framework.",
   "main": "index.js",
   "scripts": {
@@ -25,6 +25,7 @@
     }
   },
   "overrides": {
+    "deepmerge-ts": "^8.0.2",
     "external-editor": {
       "tmp": ">=0.2.6"
     },
@@ -45,7 +46,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com/Node-In-Layers/nil-core.git"
+    "url": "git+ssh://git@github.com/Node-In-Layers/core.git"
   },
   "keywords": [
     "node-in-layers",
@@ -59,17 +60,17 @@
   "author": "Node In Layers",
   "license": "GPL-3.0-or-later",
   "bugs": {
-    "url": "https://github.com/Node-In-Layers/nil-core/issues"
+    "url": "https://github.com/Node-In-Layers/core/issues"
   },
   "devDependencies": {
     "@cucumber/cucumber": "^12.2.0",
     "@eslint/compat": "^1.2.0",
     "@eslint/eslintrc": "^3.1.0",
     "@eslint/js": "^9.12.0",
-    "@opentelemetry/exporter-logs-otlp-http": "^0.218.0",
-    "@opentelemetry/exporter-metrics-otlp-http": "^0.218.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.218.0",
-    "@opentelemetry/sdk-node": "^0.218.0",
+    "@opentelemetry/exporter-logs-otlp-http": "^0.303.0",
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.303.0",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.303.0",
+    "@opentelemetry/sdk-node": "^0.303.0",
     "@types/chai-as-promised": "^8.0.1",
     "@types/json-stringify-safe": "^5.0.3",
     "@types/lodash": "^4.17.13",
@@ -108,14 +109,13 @@
     "typescript": "5.3.3"
   },
   "optionalDependencies": {
-    "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/api-logs": "^0.52.0"
+    "@opentelemetry/api": "^1.10.0"
   },
   "dependencies": {
     "async-lock": "^1.4.1",
     "axios": "^1.7.9",
     "date-fns": "^4.1.0",
-    "functional-models": "^3.11.0",
+    "functional-models": "^3.12.3",
     "lodash": "^4.17.24",
     "loglevel": "^1.9.2",
     "modern-async": "^2.0.4",
@@ -123,5 +123,5 @@
     "uuid": "^11.1.0",
     "zod": "^4.3.6"
   },
-  "homepage": "https://node-in-layers.github.io/nil-core/"
+  "homepage": "https://node-in-layers.github.io/core/"
 }

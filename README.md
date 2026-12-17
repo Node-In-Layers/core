@@ -7,7 +7,9 @@
 
 Rapid, batteries included, opinionated web development with functional node.
 
-[Extensive Documentation](https://node-in-layers.github.io/nil-core/)
+[Guides and How-Tos](https://www.nodeinlayers.com/guides)
+
+[API Documentation](https://node-in-layers.github.io/core)
 
 ## The Batteries Included
 
@@ -256,10 +258,10 @@ You can send the framework’s logs, spans, and metrics to OpenTelemetry so they
 
 ### 1. Install OpenTelemetry APIs (required)
 
-NIL’s OTel integration talks to the OTel APIs; you bring the concrete SDK and exporters. At minimum you need:
+NIL’s OTel integration talks to the OTel APIs; you bring the concrete SDK and exporters. At minimum you need `@opentelemetry/api` 1.10 or newer. Logs live on that package’s `logs` export.
 
 ```bash
-npm install @opentelemetry/api @opentelemetry/api-logs
+npm install @opentelemetry/api
 ```
 
 ### 2. Install a Node SDK and exporters (Node backend example)
@@ -269,12 +271,13 @@ For a typical Node backend that exports traces/logs/metrics over OTLP HTTP:
 ```bash
 npm install \
   @opentelemetry/sdk-node \
+  @opentelemetry/sdk-logs \
   @opentelemetry/exporter-trace-otlp-http \
   @opentelemetry/exporter-logs-otlp-http \
   @opentelemetry/exporter-metrics-otlp-http
 ```
 
-You can use any OTel setup (NodeSDK, manual providers, auto-instrumentation, etc.) as long as it registers global providers in your process.
+You can use any OTel setup (NodeSDK, manual providers, auto-instrumentation, etc.) as long as it registers global providers on `@opentelemetry/api`. Register the logger provider with `logs` from that package. A provider registered only on `@opentelemetry/api-logs` does not receive framework logs.
 
 ### 3. Configure core logging and explicitly wire exporters (config files)
 
@@ -285,9 +288,11 @@ All OTel integration on the NIL side is driven by `config[CoreNamespace.root].lo
 import { CoreNamespace, LogFormat, LogLevelNames } from '@node-in-layers/core'
 import { NodeSDK } from '@opentelemetry/sdk-node'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
-// Optional: add log / metric exporters as needed.
-// import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
+import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http'
+import { BatchLogRecordProcessor } from '@opentelemetry/sdk-logs'
+// Optional: add a metric exporter as needed.
 // import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http'
+// import { PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics'
 
 // Exported so it can be reused from other entrypoints if needed.
 export const setupOtel = () => {
@@ -298,7 +303,15 @@ export const setupOtel = () => {
         process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT ??
         'http://localhost:4318/v1/traces',
     }),
-    // logsExporter: new OTLPLogExporter({}),
+    logRecordProcessors: [
+      new BatchLogRecordProcessor({
+        exporter: new OTLPLogExporter({
+          url:
+            process.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT ??
+            'http://localhost:4318/v1/logs',
+        }),
+      }),
+    ],
     // metricReader: new PeriodicExportingMetricReader({
     //   exporter: new OTLPMetricExporter({}),
     // }),
