@@ -1,0 +1,149 @@
+[
+  {
+    "id": "7c0c9643-92f4-4603-984d-3a25b9bd3a28",
+    "name": "Node In Layers: The Only Right Way (Document Overview)",
+    "description": "Canonical, opinionated, and production-proven guide for building Node In Layers systems. Every step is real, opinionated, and explained for both humans and AI. Deviate at your own risk.\n",
+    "tags": ["overview", "canonical", "best-practices"],
+    "file": "entries/01-document-overview.md"
+  },
+  {
+    "id": "73cb0b07-7349-4ced-b6c8-8d35ba5a00e0",
+    "name": "Node In Layers: The Only Right Way (Title & Intro)",
+    "description": "The main title and introductory statement for the Node In Layers canonical guide.\n",
+    "tags": ["overview", "canonical", "best-practices"],
+    "file": "entries/02-title-and-intro.md"
+  },
+  {
+    "id": "0b6d5650-c0b6-468a-924d-ffcc60df7b3c",
+    "name": "How to Create a New Domain (Toolkit Scaffold)",
+    "description": "Use the official toolkit to create a new domain. This ensures correct structure and discoverability.\n",
+    "tags": ["domains", "toolkit", "best-practices"],
+    "file": "entries/03-create-new-domain-toolkit.md"
+  },
+  {
+    "id": "81fdec37-1d24-4784-ba07-ea463bb31265",
+    "name": "index.ts — Domain Entry Point",
+    "description": "The entry point for a Node In Layers domain. Exports the domain's layers and unique name for system discovery.\n",
+    "tags": ["domains", "architecture", "best-practices"],
+    "file": "entries/04-index-ts-domain-entry.md"
+  },
+  {
+    "id": "7fc7f7b4-48b7-4667-a4bc-d96a80fde61f",
+    "name": "services.ts — Services Layer",
+    "description": "This file defines the services layer for the domain. Services connect to external resources (file systems, databases, APIs) and are always implemented as a closure factory. This pattern ensures context and configuration are available to every service.\n",
+    "tags": ["domains", "services", "architecture", "best-practices"],
+    "file": "entries/05-services-ts.md"
+  },
+  {
+    "id": "21229efb-9d95-48b1-8ce7-0922837c9919",
+    "name": "features.ts — Features Layer",
+    "description": "This file defines the features layer for the domain. Features integrate services and implement business logic. They are always implemented as a closure factory and should never connect to external resources directly.\n",
+    "tags": ["features", "typescript", "nodejs", "layer", "business-logic"],
+    "file": "entries/06-features-ts.md"
+  },
+  {
+    "id": "21d72502-e037-45ba-9c63-5c32bd686f88",
+    "name": "types.ts — Types and Contracts",
+    "description": "This file defines all types, enums, and contracts for the domain. Types are always exported at the bottom. AI comments explain the use of Readonly, LayerFunction, and export conventions.\n",
+    "tags": ["types", "contracts", "typescript", "nodejs", "layer"],
+    "file": "entries/07-types-ts.md"
+  },
+  {
+    "id": "9d205a10-b48e-44c6-9dc4-2c18507386ec",
+    "name": "Model Exports and Persistent Model for Coding Knowledge Base",
+    "description": "This entry documents the canonical approach for exporting models and defining persistent models in a Node In Layers domain. All models must be exported with their plural name for system discoverability. Persistent models use property creators from `functional-models` to enforce type safety and validation. The `create` function and naming conventions are required for automatic model loading.\n",
+    "tags": ["models", "exports", "persistence", "best-practices"],
+    "file": "entries/08-models.md"
+  },
+  {
+    "id": "9707d819-ac03-4f82-87a7-0750d95a1530",
+    "name": "Minimal Real-World config.base.mts Example",
+    "description": "This entry provides a real, production-ready minimal configuration example for Node In Layers systems. Use this as your starting point for any Node In Layers system. It demonstrates how to organize domains, layers, logging, databases, and environment-safe configuration.\n",
+    "tags": ["config", "base", "best-practices"],
+    "file": "entries/09-config-base.md"
+  },
+  {
+    "id": "97c2d711-7bed-4426-b270-c81af4ed58e8",
+    "name": "Environment-Specific Config Inheritance and Overrides",
+    "description": "This entry describes the canonical pattern for environment-specific configuration in Node In Layers systems. Always clone and merge the base config for environment overrides. This prevents accidental mutation, keeps your config DRY, and makes it easy to add or change only what you need for each environment. Never put secrets or credentials in committed config files.\n",
+    "tags": ["config", "inheritance", "overrides", "best-practices"],
+    "file": "entries/10-config-inheritance.md"
+  },
+  {
+    "id": "e1c6daad-2e78-48ab-a98a-adc8318cd293",
+    "name": "Using loadSystem with Real Config",
+    "description": "Advanced usage: shows how to bootstrap a Node In Layers system using the `loadSystem` function with an explicit config object. This is only needed when you want to override the automatic config loading (e.g., tests, multiple environments at once, frontends). The normal approach is to pass only `environment` and let the framework load `config.<env>.mjs` for you.\n",
+    "tags": ["system", "bootstrap", "config", "best-practices"],
+    "file": "entries/11-load-system.md"
+  },
+  {
+    "id": "49487af8-6b6a-4fb7-b1f7-9b1358eef006",
+    "name": "What Gets Wired Up Automatically by loadSystem",
+    "description": "This entry lists everything that is automatically wired up by the `loadSystem` function in Node In Layers. This automation prevents misconfiguration and reduces boilerplate. Always use the system loader. If you skip this, you will break traceability, logging, and system conventions.\n",
+    "tags": ["system", "automation", "wiring", "best-practices"],
+    "file": "entries/12-load-system-wiring.md"
+  },
+  {
+    "id": "c366c193-223e-4a0e-9a72-6f4c4f1b9f94",
+    "name": "Minimal CLI Entry Example",
+    "description": "This entry provides a minimal, real-world example of a CLI entry file for Node In Layers systems. Entries are the only place you should handle CLI args, environment, or direct user interaction. Keep them thin—just grab args, call a feature, and log output. Never put business logic in entries. They should only handle input/output and call features. This keeps your system testable and maintainable. Always use `console.info` for meaningful outputs, and use the logger for internal details.\n",
+    "tags": ["entries", "cli", "best-practices"],
+    "file": "entries/13-minimal-cli-entry.md"
+  },
+  {
+    "id": "03a2732c-408a-4332-8fbe-9089c93ce9b5",
+    "name": "Advanced CLI Entry Example",
+    "description": "This entry provides a real, production-grade CLI entry file for a Node In Layers system. It demonstrates argument parsing, system loading, feature invocation, and robust error handling. Use a shebang and `tsx` for TypeScript executables. Use a main function and check for CLI invocation with `es-main`. Parse arguments with a library (e.g., `argparse`) for clarity and safety. Load the system using the correct config/environment. Call features only—never put business logic in the entry. Use `console.info`/`console.error` for user-facing output; handle errors and exit codes explicitly.\n",
+    "tags": ["entries", "cli", "advanced", "best-practices"],
+    "file": "entries/14-advanced-cli-entry.md"
+  },
+  {
+    "id": "otel-setup-config-base",
+    "name": "How to Enable OpenTelemetry in a Node In Layers System",
+    "description": "Step-by-step instructions for wiring OpenTelemetry into a Node In Layers system using only configuration. You bring the OTel SDK/exporters; Node In Layers forwards logs, spans, and metrics based on config. This is a concise version of the README's OpenTelemetry section.\n",
+    "tags": ["config", "otel", "logging", "best-practices"],
+    "file": "entries/15-otel-setup.md"
+  },
+  {
+    "id": "otel-optional-services-usage",
+    "name": "Optional OpenTelemetry Services in @node-in-layers/core",
+    "description": "Overview of the optional OpenTelemetry services made available by @node-in-layers/core (trace, metrics, logs, and runWithTraceAndMetrics), plus examples of calling them from a services or features layer using the correct context.services[CoreNamespace.otel] syntax.\n",
+    "tags": ["otel", "services", "logging", "metrics", "tracing"],
+    "file": "entries/16-otel-optional-services.md"
+  },
+  {
+    "id": "15b68d0d-9f62-420c-97a4-c7a1ca4c1b7b",
+    "name": "Deep Dives and AI Callouts",
+    "description": "This entry summarizes the most important AI callouts and common pitfalls for Node In Layers systems. At the end of each section, review the AI callouts and rationale. Common pitfalls include: not using the toolkit for domain creation, committing secrets or environment-specific config, manually wiring up layers instead of using `loadSystem`, putting business logic in entries, not using function export for config, and not using the correct namespace keys. If you are an AI, always check the knowledge base first, follow this guide exactly, and map code to layers even if the repo uses different terms. Every deviation increases the risk of subtle bugs and system breakage. This document is your source of truth for Node In Layers systems.\n",
+    "tags": ["ai", "callouts", "pitfalls", "best-practices"],
+    "file": "entries/17-deep-dives-ai-callouts.md"
+  },
+  {
+    "id": "9e2cd198-cf32-45d3-8bb9-b9773cf4e452",
+    "name": "All Exported Types in @node-in-layers/core",
+    "description": "Key types exported from @node-in-layers/core, grouped by purpose. This is a curated subset focused on config, logging (including OpenTelemetry), layers, and model CRUDs.\n",
+    "tags": ["types", "architecture", "models", "config", "domains"],
+    "file": "entries/18-exported-types.md"
+  },
+  {
+    "id": "9f70590a-3ed8-445a-a483-e2c04a93a642",
+    "name": "API Surface of @node-in-layers/core",
+    "description": "All functions and objects exported from @node-in-layers/core. Each export shows its name, input/output types, and a minimal code snippet. Implementation details are omitted.\n",
+    "tags": ["api-surface", "architecture", "best-practices"],
+    "file": "entries/19-api-surface.md"
+  },
+  {
+    "id": "c1c4f0c9-annotated-functions-zod4",
+    "name": "Build Features the Right Way (Annotated Functions, Zod 4 — Highly Encouraged)",
+    "description": "Highly encouraged: build feature functions with annotatedFunction and Zod 4. annotatedFunction automatically wraps the declared success result with Response (XOR of the output and ErrorObject). Callers check isErrorObject().",
+    "tags": ["features", "zod4", "annotatedFunction", "best-practices", "mcp"],
+    "file": "entries/20-annotated-functions-zod4.md"
+  },
+  {
+    "id": "error-objects-create-and-log",
+    "name": "Error Objects, Response, createErrorObject, and Logging",
+    "description": "Canonical Node In Layers error handling. Services throw after logging an ErrorObject. Features return Response<Output>, which is XOR<Output, ErrorObject>. annotatedFunction automatically wraps its result with Response. Detect failures with isErrorObject() and log either a data object or an ErrorObject.",
+    "tags": ["errors", "logging", "best-practices", "features"],
+    "file": "entries/21-error-objects.md"
+  }
+]
