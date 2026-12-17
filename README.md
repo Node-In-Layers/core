@@ -178,6 +178,111 @@ So...
 - Sub-Layer 2 has access to Sub-Layer 1 as well as Layer 1
 - Sub-Layer 3 has access to Sub-Layers 1 and 2, as well as Layer 1
 
+# Configuration
+
+A primary feature of Node in Layers is handling configurations across many domains. Each domain can provide a zod schema that is then validated at system load time. This method also works and handles the `@node-in-layers/secrets` package which provides secrets handling for backend systems.
+
+A config object takes the following form
+
+```typescript
+{
+  schema: ZodType
+}
+```
+
+NOTE: Important. It is important that the schema uses the `z.looseObject()`. The overall object that is being validated by the framework is the entire config object. It should silently ignore any keys it doesn't know about. Feel free to strictly enforce within that domain.
+
+## Creating a Domain Config
+
+### Create a Domain specific config type and a schema.
+
+```typescript
+// ./myDomain/types.ts
+import { z } from 'zod'
+
+export type BillingConfig = Readonly<{
+  billing: Readonly<{
+    invoiceCurrency: string
+    invoicePrefix: string
+  }>
+}>
+```
+
+If you need to access the internal type of billing you can easily do `BillingConfig["billing"]`
+
+### Create a config object
+
+There are two ways to create a config object for a Domain. 1. You can create it directly in the "index.ts" file for the domain, which is good for small configs. 2. You can create a dedicated config.ts file that can be expanded.
+
+#### A small config example
+
+```typescript
+// ./myDomain/index.ts
+export * as features from './features.js'
+export * as services from './features.js'
+export const name = 'myDomain'
+export const config = {
+  schema: z.looseObject({
+    billing: z.object({
+      invoiceCurrency: z.string(),
+      invoicePrefix: z.string(),
+    }),
+  }),
+}
+```
+
+#### A Larger config example
+
+```typescript
+// ./myDomain/index.ts
+export * as features from './features.js'
+export * as services from './features.js'
+export * as config from './config.js'
+export const name = 'myDomain'
+```
+
+```typescript
+// ./myDomain/config.ts
+import { z } from 'zod'
+
+export const schema = z.looseObject({
+  billing: z.object({
+    invoiceCurrency: z.string(),
+    invoicePrefix: z.string(),
+    // insert alot more.
+  }),
+})
+```
+
+## Using a Domain Config
+
+```typescript
+// myDomain/services.ts
+import { ConfigWith } from '@node-in-layers/core'
+import { BillingConfig } from './types.js'
+
+export const create = (
+  context: ServicesContext<ConfigWith<[BillingConfig]>>
+) => {
+  return {
+    getInvoicePrefix: () => context.config.billing.invoicePrefix,
+  }
+}
+```
+
+## Composing a SystemConfig object across a whole system
+
+You can create a single type that defines the configuration structure, by importing the domain configurations individually and then composiing them with the `ConfigWith<[]>` type.
+
+```typescript
+// src/types.ts
+import { ConfigWith } from '@node-in-layers/core'
+import { BillingConfig } from './billing/types.js'
+import { DataConfig } from './data/types.js'
+
+export type SystemConfig = ConfigWith<[BillingConfig, DataConfig]>
+```
+
 # Logging
 
 Node in layers, has a built in enterprise tracing level logging system. Every function for every domain and layer is automatical wrapped with log messages. These log messages not only state which function has been called, but also the inputs and results of every function. To create comprehensive tracing, ids can be passed from layer to layer, which are then combined together as a stack which will show the execution path of an entire system.

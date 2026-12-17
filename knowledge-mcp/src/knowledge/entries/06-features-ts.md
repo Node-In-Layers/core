@@ -14,17 +14,19 @@ This file defines the features layer for the domain. Features integrate services
 > - Services throw. Features catch those throws and return `Response`.
 > - Logger methods take a message and then **either** a data object **or** an `ErrorObject`.
 > - `annotatedFunction()` automatically wraps the declared result with `Response`.
+> - Type `create()` with `ConfigWith<[...]>`, stacking only the domain config slices this layer reads.
 
 ```typescript
 import { randomUUID } from 'node:crypto'
 import {
-  Config,
+  ConfigWith,
   CrossLayerProps,
   FeaturesContext,
   Response,
   createErrorObject,
 } from '@node-in-layers/core'
 import {
+  CodingConfig,
   CodingServicesLayer,
   CodingFeaturesLayer,
   CodingFeatures,
@@ -34,7 +36,7 @@ import {
 
 export const create = (
   // NOTE: We are going to use the coding services object, so we need to add the layer here to the context which is specific to features.
-  context: FeaturesContext<Config, CodingServicesLayer>
+  context: FeaturesContext<ConfigWith<[CodingConfig]>, CodingServicesLayer>
 ): CodingFeatures => {
   const _availableLibraries = [CodingKnowledgeLibraries.nodeInLayers]
 

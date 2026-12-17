@@ -201,6 +201,20 @@ export type ModelCrudsFactoryOverride = Readonly<{
 }>
 
 /**
+ * Config contract exported by a domain.
+ * Core validates {@link DomainConfig.schema} against the post-globals system config.
+ * @interface
+ */
+export type DomainConfig = Readonly<{
+  /**
+   * Zod schema for this domain's slice of the post-globals system config.
+   * Core calls schema.safeParse(systemConfig) after globals.
+   * The schema should be loose at the top level so sibling domain keys pass through.
+   */
+  schema: ZodType
+}>
+
+/**
  * A domain within a system.
  * @interface
  */
@@ -229,6 +243,10 @@ export type Domain = Readonly<{
    * Optional: Models
    */
   models?: Record<string, ModelConstructor>
+  /**
+   * Optional config contract. If omitted, this domain is skipped during schema validation.
+   */
+  config?: DomainConfig
 }>
 
 /**
@@ -1145,6 +1163,25 @@ export type Config = Readonly<{
    */
   [CoreNamespace.root]: CoreConfig
 }>
+
+type IntersectAll<T extends readonly unknown[]> = T extends readonly [
+  infer Head,
+  ...infer Tail,
+]
+  ? Head & IntersectAll<Tail>
+  : unknown
+
+/**
+ * Compose core {@link Config} with domain config slices.
+ * Pass a tuple of slice types so systems with many domains are not capped.
+ *
+ * @example
+ * ```typescript
+ * type SystemConfig = ConfigWith<[BillingConfig, DataConfig]>
+ * ```
+ */
+export type ConfigWith<TSlices extends readonly object[] = []> = Config &
+  IntersectAll<TSlices>
 
 /**
  * A generic layer within a domain

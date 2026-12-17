@@ -6,6 +6,13 @@ export type Config = Readonly<{
   [CoreNamespace.root]: CoreConfig
 }>
 
+export type ConfigWith<TSlices extends readonly object[] = []> = Config &
+  IntersectAll<TSlices>
+
+export type DomainConfig = Readonly<{
+  schema: ZodType
+}>
+
 export type OtelExporterConfig = Readonly<{
   endpoint?: string
   headers?: Record<string, string>
@@ -78,6 +85,7 @@ export type Domain = Readonly<{
   features?: DomainLayer<Config, any>
   globals?: GlobalsLayer<Config, any>
   models?: Record<string, ModelConstructor>
+  config?: DomainConfig
 }>
 
 export type App = Domain

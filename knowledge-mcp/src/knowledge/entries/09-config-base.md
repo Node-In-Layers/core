@@ -2,6 +2,16 @@
 
 This is a real, production-ready minimal config. Use this as your starting point for any Node In Layers system.
 
+Compose `SystemConfig` with `ConfigWith` in `src/types.ts`, then type `config.base.mts` against that type.
+
+```typescript
+// src/types.ts
+import { ConfigWith } from '@node-in-layers/core'
+import { CodingConfig } from './coding/types.js'
+
+export type SystemConfig = ConfigWith<[CodingConfig]>
+```
+
 ```typescript
 // AI:
 import { CoreNamespace, LogFormat, LogLevelNames } from '@node-in-layers/core'
@@ -109,4 +119,4 @@ export default (): SystemConfig => ({
 })
 ```
 
-**AI CALLOUT:** Real systems require detailed config for logging, databases, APIs, and more. Use this as your reference for production-grade systems. Always keep config organized, DRY, and environment-safe.
+**AI CALLOUT:** Real systems require detailed config for logging, databases, APIs, and more. Use this as your reference for production-grade systems. Always keep config organized, DRY, and environment-safe. Compose `SystemConfig` with `ConfigWith` so domain slices stay typed.

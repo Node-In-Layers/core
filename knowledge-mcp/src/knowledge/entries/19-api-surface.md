@@ -2,6 +2,9 @@
 // From index.ts
 export { loadSystem } from './entries.js'
 export * from './types.js'
+
+export type ConfigWith<TSlices extends readonly object[] = []>
+export type DomainConfig = Readonly<{ schema: ZodType }>
 export * from './libs.js'
 export * from './utils.js'
 export * from './globals/logging.js'

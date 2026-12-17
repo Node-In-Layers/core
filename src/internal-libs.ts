@@ -7,6 +7,7 @@ import {
   CoreConfig,
   CoreNamespace,
   Domain,
+  DomainConfig,
   LayerDescription,
   LogLevel,
   LogLevelNames,
@@ -127,6 +128,54 @@ const _configItemsToCheck: readonly ((config: Partial<Config>) => void)[] = [
  */
 export const validateConfig = (config: Partial<Config>) => {
   _configItemsToCheck.forEach(x => x(config))
+}
+
+const _formatZodIssues = (error: {
+  issues?: readonly { path: PropertyKey[]; message: string }[]
+}) => {
+  const issues = error.issues ?? []
+  if (issues.length === 0) {
+    return 'schema validation failed'
+  }
+  return issues
+    .map(issue => {
+      const path = issue.path.length > 0 ? issue.path.join('.') : '(root)'
+      return `${path}: ${issue.message}`
+    })
+    .join('; ')
+}
+
+const _hasSafeParse = (
+  schema: DomainConfig['schema'] | undefined
+): schema is DomainConfig['schema'] => {
+  return Boolean(schema && typeof schema.safeParse === 'function')
+}
+
+/**
+ * Validates post-globals config against each domain's optional config.schema.
+ * Domains without a config contract are skipped.
+ * Throws if a domain exports config without a Zod schema, or if schema validation fails.
+ * @param config - The system config after globals have run.
+ * @param domains - Loaded domains from core config.
+ */
+export const validateDomainConfigs = (
+  config: Config,
+  domains: readonly Domain[]
+) => {
+  domains.forEach(domain => {
+    if (!domain.config) {
+      return
+    }
+    if (_hasSafeParse(domain.config.schema) === false) {
+      throw new Error(`Domain ${domain.name} config.schema is required`)
+    }
+    const result = domain.config.schema.safeParse(config)
+    if (result.success === false) {
+      throw new Error(
+        `Domain ${domain.name} config is invalid: ${_formatZodIssues(result.error)}`
+      )
+    }
+  })
 }
 
 /**

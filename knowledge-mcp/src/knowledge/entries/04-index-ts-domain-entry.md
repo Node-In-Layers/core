@@ -5,12 +5,12 @@ To understand a real Node In Layers domain, here is the exact, production-grade 
 > - Always export each layer (services, features, models) as named exports.
 > - The `name` export must be unique within the system.
 > - Never use default exports for layers—this is how the loader discovers your domain.
+> - Export `config` the same way when the domain has a config schema.
 
 ```typescript
-const name = 'coding'
-
-export { name }
+export name = 'coding'
 export * as services from './services.js'
 export * as features from './features.js'
 export * as models from './models/index.js'
+export * as config from './config.js'
 ```

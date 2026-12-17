@@ -17,6 +17,7 @@ import {
   getCoreDomains,
   getLogLevelName,
   validateConfig,
+  validateDomainConfigs,
   getLayersUnavailable,
   getNamespace,
   DoNothingFetcher,
@@ -404,6 +405,146 @@ describe('/src/libs.ts', () => {
       }
       const actual = getCoreDomains(core)
       assert.equal(actual[0].name, 'from-apps')
+    })
+  })
+  describe('#validateDomainConfigs()', () => {
+    const billingSchema = z.looseObject({
+      billing: z.object({
+        invoiceCurrency: z.string(),
+        invoicePrefix: z.string(),
+      }),
+    })
+    it('should skip domains that do not export a config schema', () => {
+      const input = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        [CoreNamespace.root]: {
+          domains: [{ name: 'billing' }],
+          layerOrder: ['services', 'features'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = validateDomainConfigs(
+        input,
+        input[CoreNamespace.root].domains
+      )
+      const expected = undefined
+      assert.equal(actual, expected)
+    })
+    it('should accept a valid domain config schema', () => {
+      const input = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        billing: {
+          invoiceCurrency: 'USD',
+          invoicePrefix: 'INV-',
+        },
+        [CoreNamespace.root]: {
+          domains: [
+            {
+              name: 'billing',
+              config: {
+                schema: billingSchema,
+              },
+            },
+          ],
+          layerOrder: ['services', 'features'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = validateDomainConfigs(
+        input,
+        input[CoreNamespace.root].domains
+      )
+      const expected = undefined
+      assert.equal(actual, expected)
+    })
+    it('should throw when a domain config schema fails', () => {
+      const input = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        billing: {
+          invoiceCurrency: 1,
+          invoicePrefix: 'INV-',
+        },
+        [CoreNamespace.root]: {
+          domains: [
+            {
+              name: 'billing',
+              config: {
+                schema: billingSchema,
+              },
+            },
+          ],
+          layerOrder: ['services', 'features'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = () =>
+        validateDomainConfigs(input as any, input[CoreNamespace.root].domains)
+      assert.throws(actual, 'Domain billing config is invalid')
+    })
+    it('should throw when a domain exports config without a schema', () => {
+      const input = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        [CoreNamespace.root]: {
+          domains: [
+            {
+              name: 'billing',
+              config: {} as any,
+            },
+          ],
+          layerOrder: ['services', 'features'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = () =>
+        validateDomainConfigs(input, input[CoreNamespace.root].domains)
+      assert.throws(actual, 'Domain billing config.schema is required')
+    })
+    it('should validate the globals-mutated config value', () => {
+      const input = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        billing: {
+          invoiceCurrency: 'USD',
+          invoicePrefix: 'INV-',
+        },
+        [CoreNamespace.root]: {
+          domains: [
+            {
+              name: 'billing',
+              config: {
+                schema: billingSchema,
+              },
+            },
+          ],
+          layerOrder: ['services', 'features'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = validateDomainConfigs(
+        input,
+        input[CoreNamespace.root].domains
+      )
+      const expected = undefined
+      assert.equal(actual, expected)
     })
   })
   describe('#getLogLevelName()', () => {

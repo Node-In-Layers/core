@@ -16,13 +16,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 // AI: We should then put third party libraries next.
 import {
-  Config,
+  ConfigWith,
   CrossLayerProps,
   ServicesContext,
   createErrorObject,
 } from '@node-in-layers/core'
 // AI: Then put our local libraries after that.
-import { CodingKnowledgeLibraries, CodingServices } from './types.js'
+import {
+  CodingConfig,
+  CodingKnowledgeLibraries,
+  CodingServices,
+} from './types.js'
 
 // AI: If we need to use other services, we would add it to this context after config. Then we can do. context.services.otherService.someFunction()
 // AI: Every layer in a system has a create(context) function that is exported. NEVER as a default export. This is how the system knows how to load it.
@@ -31,7 +35,9 @@ import { CodingKnowledgeLibraries, CodingServices } from './types.js'
  * @param context
  * @returns
  */
-export const create = (context: ServicesContext<Config>): CodingServices => {
+export const create = (
+  context: ServicesContext<ConfigWith<[CodingConfig]>>
+): CodingServices => {
   const readCodeDescriptionFile = async (
     codingLibrary: CodingKnowledgeLibraries,
     crossLayerProps?: CrossLayerProps

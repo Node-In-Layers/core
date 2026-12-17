@@ -11,6 +11,7 @@ This file defines all types, enums, and contracts for the domain. Types are alwa
 > - Feature functions return `Promise<Response<Output>>`. `Response<Output>` is `XOR<Output, ErrorObject>`: either the success output **or** an `ErrorObject`.
 > - `annotatedFunction()` automatically wraps the declared `returns` schema with `Response`.
 > - Export all types at the bottom of the file for discoverability.
+> - Define one config slice type per domain: `{ myDomain: { ... } }`.
 
 ```typescript
 import { LayerFunction, Response } from '@node-in-layers/core'
@@ -21,6 +22,13 @@ export enum CodingKnowledgeLibraries {
   nodeInLayersData = 'node-in-layers-data',
   nodeInLayersExpress = 'node-in-layers-express',
 }
+
+// AI: One config slice type per domain. Inner shape is CodingConfig['coding'].
+export type CodingConfig = Readonly<{
+  coding: Readonly<{
+    librariesPath: string
+  }>
+}>
 
 // AI: This is a type, that we will later create a model for, so we can save in a database.
 // AI: Notice that we are using Readonly<{}> for our types.
