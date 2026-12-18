@@ -8,7 +8,7 @@ To understand a real Node In Layers domain, here is the exact, production-grade 
 > - Export `config` the same way when the domain has a config schema.
 
 ```typescript
-export name = 'coding'
+export const name = 'coding'
 export * as services from './services.js'
 export * as features from './features.js'
 export * as models from './models/index.js'
