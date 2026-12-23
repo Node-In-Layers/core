@@ -210,9 +210,13 @@ export type RunWithTraceAndMetricsOptions = Readonly<{
    * When set, records additive span events for wrap args/result (logs still emitted separately).
    */
   wrapSpanEvents?: Readonly<{
-    argsForExecuting?: readonly unknown[]
+    argsForExecuting?: unknown
+    omitArgs?: boolean
+    omitResponse?: boolean
+    /** @deprecated Use omitArgs and omitResponse */
     omitWrapPayload?: boolean
     recordResult?: boolean
+    formatResult?: (result: unknown) => unknown
   }>
 }>
 

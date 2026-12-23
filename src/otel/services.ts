@@ -107,16 +107,22 @@ const _recordWrapSpanEvents = (
   }
   const maxLogChars =
     context.config[CoreNamespace.root].logging.maxLogSizeInCharacters
-  if (phase === 'start' && wrap.argsForExecuting !== undefined) {
+  if (phase === 'start') {
+    if (wrap.omitArgs || wrap.argsForExecuting === undefined) {
+      return
+    }
     rawSpan.addEvent('nil.execute.start', {
       args: capForLogging(wrap.argsForExecuting, maxLogChars),
     })
     return
   }
-  if (phase === 'end' && wrap.recordResult && result !== undefined) {
-    rawSpan.addEvent('nil.execute.end', {
-      result: capForLogging(result, maxLogChars),
-    })
+  if (phase === 'end' && wrap.recordResult && !wrap.omitResponse) {
+    const payload = wrap.formatResult ? wrap.formatResult(result) : result
+    if (payload !== undefined) {
+      rawSpan.addEvent('nil.execute.end', {
+        result: capForLogging(payload, maxLogChars),
+      })
+    }
   }
 }
 

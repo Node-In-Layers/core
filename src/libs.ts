@@ -20,7 +20,16 @@ import {
   SyncNilFunction,
   CrossLayerLoggingOverrides,
   CoreNamespace,
+  FunctionLoggingOptions,
+  FunctionWithLoggingOptions,
+  StripTrailingCrossLayerProps,
 } from './types.js'
+import {
+  FUNCTION_LOGGING_OPTIONS_KEY,
+  mergeCrossLayerLoggingOverrides,
+  mergeFunctionLoggingOptions,
+} from './globals/internal-libs.js'
+import { resolveSanitizeLoggingOptions } from './internal-libs.js'
 
 /**
  * Converts an Error object to a standard ErrorObject structure.
@@ -234,12 +243,98 @@ export const crossLayerPropsWithLoggingOverrides = (
 ): CrossLayerProps => {
   const base = crossLayerProps || ({} as CrossLayerProps)
   const prevLogging = base.logging || {}
-  return merge({}, base, {
-    logging: merge({}, prevLogging, {
-      overrides: merge({}, prevLogging.overrides || {}, overrides),
+  const mergedOverrides = mergeCrossLayerLoggingOverrides(
+    prevLogging.overrides,
+    overrides
+  )
+  return merge({}, omit(base, 'logging'), {
+    logging: merge({}, omit(prevLogging, 'overrides'), {
+      overrides: mergedOverrides,
     }),
   }) as CrossLayerProps
 }
+
+/**
+ * Reads any wireup-time {@link FunctionLoggingOptions} attached to a function via
+ * {@link withLoggingOptions} or {@link annotatedFunction}.
+ */
+export const getFunctionLoggingOptions = (
+  fn: unknown
+): FunctionLoggingOptions<any, any> | undefined => {
+  if (typeof fn !== 'function') {
+    return undefined
+  }
+  const candidate = (fn as unknown as Record<string, unknown>)[
+    FUNCTION_LOGGING_OPTIONS_KEY
+  ]
+  if (!candidate || typeof candidate !== 'object') {
+    return undefined
+  }
+  return candidate as FunctionLoggingOptions<any, any>
+}
+
+/**
+ * Wraps any layer function (plain function or {@link NilAnnotatedFunction}) with authoritative
+ * wireup-time {@link FunctionLoggingOptions}. Preserves all existing properties on `fn`
+ * without mutating `fn`. Nested calls merge fail-closed so outer wrappers cannot widen
+ * inner restrictions.
+ */
+export const withLoggingOptions = <TFn extends (...args: any[]) => any>(
+  fn: TFn,
+  options: FunctionLoggingOptions<
+    StripTrailingCrossLayerProps<Parameters<TFn>>,
+    ReturnType<TFn>
+  >
+): FunctionWithLoggingOptions<TFn> => {
+  const existing = getFunctionLoggingOptions(fn)
+  const merged = existing
+    ? mergeFunctionLoggingOptions(existing, options)
+    : mergeFunctionLoggingOptions(undefined, options)
+  return Object.assign(
+    (...args: Parameters<TFn>): ReturnType<TFn> => fn(...args),
+    fn,
+    {
+      [FUNCTION_LOGGING_OPTIONS_KEY]: merged,
+    }
+  ) as FunctionWithLoggingOptions<TFn>
+}
+
+/**
+ * Explicit, safe-by-default wrapper around {@link withLoggingOptions} for sensitive functions.
+ * Presets `{ omitArgs: true, omitResponse: true }` so neither inputs nor outputs are logged
+ * or recorded in OTel wrap span events, while still logging `Executing` / `Executed` lifecycle entries.
+ *
+ * Pass optional {@link FunctionLoggingOptions} to selectively undo or refine the presets:
+ * - `includeArgs` / `includeResponse`: opt specific safe fields back in (automatically undoes the corresponding `omit*` preset)
+ * - `omitArgs: false` / `omitResponse: false` (or `omitData: false`): explicitly re-enable full logging for that side
+ * - `ignore: true`: suppress `Executing` / `Executed` wrap logs entirely
+ *
+ * @example
+ * ```typescript
+ * const login = sanitizeLogging(
+ *   async (
+ *     props: { username: string; password: string },
+ *     crossLayerProps?: CrossLayerProps
+ *   ) => {
+ *     // ...authenticate and return session/tokens...
+ *     return { userId: 'u-1', accessToken: 'secret-jwt' }
+ *   },
+ *   {
+ *     // Opt only `username` back into the Executing log; `password` is never logged
+ *     // and the response (containing `accessToken`) remains omitted by default.
+ *     includeArgs: ['username'],
+ *   }
+ * )
+ * ```
+ */
+export const sanitizeLogging = <TFn extends (...args: any[]) => any>(
+  fn: TFn,
+  options?: FunctionLoggingOptions<
+    StripTrailingCrossLayerProps<Parameters<TFn>>,
+    ReturnType<TFn>
+  >
+): FunctionWithLoggingOptions<TFn> =>
+  withLoggingOptions(fn, resolveSanitizeLoggingOptions(options))
 
 /**
  * Merges two {@link CrossLayerProps} objects together. Deduplicates logging ids.
@@ -408,6 +503,14 @@ export const annotatedFunction = <
   // @ts-ignore
   // eslint-disable-next-line functional/immutable-data
   implemented.domain = props.domain
+  if (props.logging) {
+    // @ts-ignore
+    // eslint-disable-next-line functional/immutable-data
+    implemented[FUNCTION_LOGGING_OPTIONS_KEY] = mergeFunctionLoggingOptions(
+      undefined,
+      props.logging
+    )
+  }
 
   return implemented as unknown as NilAnnotatedFunction<TProps, TOutput> &
     TImplementation

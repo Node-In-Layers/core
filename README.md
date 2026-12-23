@@ -5,11 +5,89 @@
 
 <img src="./public/nil.png" width="160" height="150" />
 
-Rapid, batteries included, opinionated web development with functional node.
+Rapid, batteries included, opinionated web development (and others) with functional node.
 
 [Guides and How-Tos](https://www.nodeinlayers.com/guides)
 
 [API Documentation](https://node-in-layers.github.io/core)
+
+Node in layers is a system for building applications and systems that maximizes expandability, maximum code reuse, and consistent enterprise level thinking. This system comes from a lifetime of solving the same problems again and again, and having to pivot, integrate some other technology and change a system again and again.
+
+Node in Layers is made up of opt-in packages that create the "batteries included" feel.
+[Available Official Packages](https://www.nodeinlayers.com/packages)
+
+## Table of Contents
+
+- [Get Started Fast](#get-started-fast)
+  - [Installing the toolkit](#installing-the-toolkit)
+  - [Creating a new full system (MCP backend + React frontend + SDK, all with authentication)](#creating-a-new-full-system-mcp-backend--react-frontend--sdk-all-with-authentication)
+  - [Creating a basic system for simple scripts](#creating-a-basic-system-for-simple-scripts)
+- [Quick About](#quick-about)
+  - [The Batteries Included](#the-batteries-included)
+  - [IONSH Opinions](#ionsh-opinions)
+- [How A Node In Layers System is Built.](#how-a-node-in-layers-system-is-built)
+  - [Cohesive Domains (formerly Apps)](#cohesive-domains-formerly-apps)
+  - [Systemic Architecture](#systemic-architecture)
+- [The Primary Layers](#the-primary-layers)
+  - [Globals - The Everywhere Layer](#globals---the-everywhere-layer)
+  - [Entries - The starting points](#entries---the-starting-points)
+  - [Honorable Mentions](#honorable-mentions)
+  - [More Layers](#more-layers)
+  - [Composite Layers](#composite-layers)
+  - [How To Implement Composite Layers](#how-to-implement-composite-layers)
+- [The Different Phases of Systems (The Times)](#the-different-phases-of-systems-the-times)
+  - [The Phases in Detail](#the-phases-in-detail)
+- [Configuration](#configuration)
+  - [Creating a Domain Config](#creating-a-domain-config)
+  - [Using a Domain Config](#using-a-domain-config)
+  - [Composing a SystemConfig object across a whole system](#composing-a-systemconfig-object-across-a-whole-system)
+- [Logging](#logging)
+  - [Important: Pass CrossLayerProps between functions at the end](#important-pass-crosslayerprops-between-functions-at-the-end)
+  - [Example](#example)
+  - [How to Sanitize A Function's Logs](#how-to-sanitize-a-functions-logs)
+  - [How To Reduce What is Logged](#how-to-reduce-what-is-logged)
+  - [OpenTelemetry Support (optional)](#opentelemetry-support-optional)
+- [Models](#models)
+  - [Creating Models](#creating-models)
+  - [Models AutoLoaded For Services and Features](#models-autoloaded-for-services-and-features)
+- [System Design](#system-design)
+  - [Cohesive Layers In Action](#cohesive-layers-in-action)
+  - [Terminology](#terminology)
+  - [Domain and Layer Loading](#domain-and-layer-loading)
+  - [Naming Standards](#naming-standards)
+- [Some Gotchas](#some-gotchas)
+  - [Do just-in-time configuring and memoization](#do-just-in-time-configuring-and-memoization)
+- [Additional Noteworthy Features](#additional-noteworthy-features)
+  - [Annotated Functions](#annotated-functions)
+  - [Pluggable Model CRUDS Factories](#pluggable-model-cruds-factories)
+- [MCP Development Server](#mcp-development-server)
+  - [Quick Start](#quick-start)
+- [FAQ](#faq)
+
+# Get Started Fast
+
+The best way to get started is to use the [Node in Layers Toolkit](https://github.com/Node-In-Layers/nil-toolkit) which provides the ability to create systems, add domains and add models across a system.
+
+## Installing the toolkit
+
+```bash
+npm i -g @node-in-layers/toolkit@latest
+```
+
+## Creating a new full system (MCP backend + React frontend + SDK, all with authentication)
+
+```bash
+nil-toolkit create-system my-demo-system typescript
+```
+
+## Creating a basic system for simple scripts
+
+```bash
+nil-toolkit create-basic my-basic-system
+cd myBasicSystem
+```
+
+# Quick About
 
 ## The Batteries Included
 
@@ -177,6 +255,79 @@ So...
 - Sub-Layer 1 only has access to Layer 1
 - Sub-Layer 2 has access to Sub-Layer 1 as well as Layer 1
 - Sub-Layer 3 has access to Sub-Layers 1 and 2, as well as Layer 1
+
+# The Different Phases of Systems (The Times)
+
+Node in layers systems have different phases that are important to orient ones thinking about.
+
+1. Runtime Phase - When the process starts
+2. Load System Phase - When the system loads the framework including configurations
+3. Primary Feature Execution Phase - The primary feature that is executed. In the case of APIs it is "listening".
+4. Request Phase - When the system receives a request from the outside. (API specific)
+5. Stop Phase - When the system has completed its functionality and is now "cleaning up" and closing.
+
+```mermaid
+flowchart TB
+  subgraph Runtime["1. Runtime Phase (runtimeId)"]
+    Load["2. Load System Phase<br/>loadSystem() and config validation"]
+    subgraph Primary["3. Primary Feature Execution Phase (functionCallId)"]
+      Exec["Primary feature executes (or API listens)"]
+      Request["4. Request Phase (APIs Only)<br/>Handles each incoming external request"]
+      Exec -.->|API request| Request
+    end
+    Stop["5. Stop Phase<br/>Cleanup and shutdown"]
+
+    Load --> Primary --> Stop
+  end
+
+  style Request stroke-dasharray: 5 5
+```
+
+## The Phases in Detail
+
+### Runtime Phase
+
+Runtime, encapsulates the entirety of a single process being executed. For systems that use separate processes, a new runtime phase is created. The runtime phase has a `runtimeId` which is both located in the Context's constants `context.constants.runtimeId` as well as in the ids section of logs.
+
+### Load System Phase
+
+Load System Phase occurs when the `loadSystem()` function is being executed. During this time, the system exercises every domain's layer factory functions, and its important that side effects remain limited. State and state management should also be at a minimum. For example, when inside a features' create function, there should be no code that checks external state. However, it could be a good idea to further validate a configuration (beyond the built in capabilities explained below).
+
+```typescript
+// /src/myDomain/features.ts
+const create = context => {
+  // DONT DO THIS
+  const result = checkADatabase()
+
+  // This is ok
+  _validateMyConfigFurther()
+
+  const _validateMyConfigFurther = () => {
+    // context.config...
+    const bad = false
+    if (bad) {
+      throw new Error('My config is wrong')
+    }
+  }
+
+  const myFunction = () => {}
+
+  return {
+    myFunction,
+  }
+}
+```
+
+Side effects should be exclusively done at `Primary Features Execution Time`.
+When this phase has completed, the system is ready, and can respond to execution of entries, features and services. (or other layers)
+
+### Primary Features Execution Phase
+
+The majority of the system's time is spent in the primary feature execution phase. After the system has been loaded, and all of the domains and layers are now configured and ready to go. This phase is distinguished in logs by the `functionCallId` at the top of the `ids` property.
+
+### Request Phase (APIs Only)
+
+In APIs, when a client makes a request to the server, a new phase occurs. This occurs within the primary features execution phase. Information about this phase is made available in the [NIL Rest API Package](https://github.com/Node-In-Layers/nil-rest-api) and the [NIL MCP Package](https://github.com/Node-In-Layers/mcp-server) via the `requestId`.
 
 # Configuration
 
@@ -354,6 +505,247 @@ const create = context => {
   return {
     myService,
   }
+}
+```
+
+## How to Sanitize A Function's Logs
+
+Because cross layer logging occurs by default, some functions it is not desirable to have the Args and Results of payloads logged. The easiest way to do this is to "sanitize" the logging capabilities of the function, and only open up the few Args and Presults that one may want to see in the logs.
+
+This is done through logging policies directly applied to the function.
+
+These policies are inspected when layers are loaded and act as a **non-negotiable ceiling**: callers can never weaken them, and `crossLayerProps` tracing, `functionCallId`, exception logs, and OTel spans/metrics keep working normally.
+
+### `sanitizeLogging()` — Safe by Default (Recommended)
+
+Use `sanitizeLogging(fn, options?)` when a function handles sensitive data. With no options, it presets `{ omitArgs: true, omitResponse: true }` so neither inputs nor outputs are logged (while still logging that the function ran):
+
+```typescript
+import { sanitizeLogging, CrossLayerProps } from '@node-in-layers/core'
+
+const rotateApiKey = sanitizeLogging(
+  async (
+    props: { accountId: string; currentSecret: string },
+    crossLayerProps?: CrossLayerProps
+  ) => {
+    return { newSecret: 'sk_live_...' }
+  }
+)
+```
+
+This will log that the function was called, but will never log what was passsed in or returned from the function.
+
+You can then selectively **"undo"** parts of the preset with options. For example, opting only safe fields back in while everything else stays omitted (fail-closed):
+
+```typescript
+import {
+  sanitizeLogging,
+  isErrorObject,
+  CrossLayerProps,
+} from '@node-in-layers/core'
+
+// 1. Allow only `username` in args; `password` is never logged,
+//    and the response (e.g. access/refresh tokens) stays omitted.
+const login = sanitizeLogging(
+  async (
+    props: { username: string; password: string },
+    crossLayerProps?: CrossLayerProps
+  ) => {
+    return { user: { id: 'u-1' }, accessToken: 'secret-jwt' }
+  },
+  {
+    includeArgs: ['username'],
+  }
+)
+
+// 2. Use typed selector functions for fine-grained allowlisting on both sides.
+const loginWithAuditFields = sanitizeLogging(
+  async (
+    props: { username: string; password: string },
+    crossLayerProps?: CrossLayerProps
+  ) => {
+    return { user: { id: 'u-1' }, accessToken: 'secret-jwt' }
+  },
+  {
+    includeArgs: props => ({ username: props.username }),
+    includeResponse: res =>
+      isErrorObject(res)
+        ? { errorCode: res.error.code }
+        : { userId: res.user.id },
+  }
+)
+
+// 3. Re-enable full args while keeping only the response sanitized.
+const getSecretById = sanitizeLogging(
+  async (secretId: string, crossLayerProps?: CrossLayerProps) => {
+    return { secretValue: 'top-secret' }
+  },
+  {
+    omitArgs: false,
+  }
+)
+```
+
+Options you can pass to `sanitizeLogging(fn, options?)`:
+
+- `includeArgs` / `includeResponse`: Opt-in allowlist (dot-path strings like `['username']`, `['0', '1.username']`, `['user.id']`, or a typed selector function). Providing an allowlist automatically undoes the corresponding `omitArgs` / `omitResponse` preset so only the allowed fields are logged. Anything not opted in—or any selector that throws—fails closed.
+- `omitArgs: false` / `omitResponse: false` (or `omitData: false`): Explicitly re-enable full logging for that side.
+- `ignore: true`: Suppress `Executing …` / `Executed …` wrap logs and OTel wrap payload events completely while preserving `crossLayerProps`, caught exception logs, and OTel spans/metrics.
+
+### Sanitizing `annotatedFunction()`
+
+Pass `logging` directly in `annotatedFunction` props (or wrap an annotated function with `sanitizeLogging(fn, options?)`—all Zod `schema`, `functionName`, and `domain` metadata is preserved):
+
+```typescript
+import { annotatedFunction, isErrorObject } from '@node-in-layers/core'
+import { z } from 'zod'
+
+const login = annotatedFunction(
+  {
+    functionName: 'login',
+    domain: 'auth',
+    args: z.object({ username: z.string(), password: z.string() }),
+    returns: z.object({ userId: z.string(), accessToken: z.string() }),
+    logging: {
+      includeArgs: ['username'],
+      includeResponse: res =>
+        isErrorObject(res)
+          ? { errorCode: res.error.code }
+          : { userId: res.userId },
+    },
+  },
+  async ({ username, password }, crossLayerProps) => {
+    return { userId: 'u-1', accessToken: 'secret-jwt' }
+  }
+)
+```
+
+### `withLoggingOptions()` — Explicit Per-Option Control
+
+If you want normal logging by default and only want to configure specific options without the `sanitizeLogging` presets, use `withLoggingOptions(fn, options)`:
+
+```typescript
+import { withLoggingOptions } from '@node-in-layers/core'
+
+const healthCheck = withLoggingOptions(
+  async (crossLayerProps?: CrossLayerProps) => ({ ok: true }),
+  { ignore: true }
+)
+```
+
+## How To Reduce What is Logged
+
+### Per-Hop Runtime Overrides (`crossLayerPropsWithLoggingOverrides`)
+
+Callers can also restrict logging for a **single downstream call** without affecting other callers or leaking down the chain:
+
+```typescript
+import { crossLayerPropsWithLoggingOverrides } from '@node-in-layers/core'
+
+const nextProps = crossLayerPropsWithLoggingOverrides(
+  {
+    omitArgs: true, // or omitData, omitResponse, ignore, includeArgs, includeResponse
+  },
+  crossLayerProps
+)
+await context.services.myDomain.myService(payload, nextProps)
+```
+
+This can be useful for functions that take extremely large arguments or create large responses that ultimately produce too much data to be usable.
+
+Runtime overrides are automatically stripped before entering the callee (so they apply to that hop only) and **can only further restrict** a function's wireup-time policy—never widen it.
+
+### Silencing Noisy Functions in Config (`logging.ignoreLayerFunctions`)
+
+It is possible to completely silence logging from Domains, Layers and individual functions, whether or not you own them or they are packages that are you using.
+
+This is done through the `logging.ignoreLayerFunctions` property in the config.
+
+There are 2 ways to silence.
+
+1. Using string keys.
+2. Using objects.
+
+Both approaches follow the same hierarchy—**domain → layer → function** (matching the `logger` field `<domain>:<layer>:<function>` in log output)—and you can mix them freely in the same `ignoreLayerFunctions` object.
+
+#### 1. Using String Keys
+
+Use dot-delimited string keys (`<domain>`, `<domain>.<layer>`, `<domain>.<layer>.<function>`), or `*` as a wildcard for any layer. The domain segment must match the domain's exact exported `name` (for example, `'@node-in-layers/rest-api/express'`).
+
+```typescript
+import { CoreNamespace } from '@node-in-layers/core'
+
+const config = {
+  // ...
+  [CoreNamespace.root]: {
+    // ...
+    logging: {
+      // ...
+      ignoreLayerFunctions: {
+        // Ignore an entire domain across all layers
+        myDomainToCompletelyIgnore: true,
+
+        // Ignore an entire layer in a domain
+        '@node-in-layers/rest-api/express.express': true,
+
+        // Ignore a single function in a layer (sibling functions still log)
+        'internalClient.services.getClient': true,
+
+        // Ignore a function (or model CRUDs) across all layers using `*`
+        'myDomain.*.noisyHelper': true,
+        'myDomain.*.Users': true,
+
+        // Ignore a single model CRUD operation
+        'myDomain.services.Users.search': true,
+      },
+    },
+  },
+}
+```
+
+#### 2. Using Objects
+
+Nest objects by `domain` → `layer` (or `'*'`) → `function` (and optionally `model` → `operation` for model CRUDs). Setting a layer to `true` ignores the entire layer; nesting specific function names ignores **only** those functions while sibling functions continue to log normally.
+
+```typescript
+import { CoreNamespace } from '@node-in-layers/core'
+
+const config = {
+  // ...
+  [CoreNamespace.root]: {
+    // ...
+    logging: {
+      // ...
+      ignoreLayerFunctions: {
+        // Ignore an entire domain across all layers
+        myDomainToCompletelyIgnore: true,
+
+        '@node-in-layers/rest-api/express': {
+          // Ignore all functions in the `features` layer
+          features: true,
+
+          // Ignore only `addRoute` in the `express` layer (other express functions still log)
+          express: {
+            addRoute: true,
+          },
+        },
+
+        myDomain: {
+          // Ignore a function across all layers using `*`
+          '*': {
+            noisyHelper: true,
+          },
+
+          // Ignore a single model CRUD operation (other CRUD ops and regular services still log)
+          services: {
+            Users: {
+              search: true,
+            },
+          },
+        },
+      },
+    },
+  },
 }
 ```
 
@@ -852,7 +1244,9 @@ export default () => ({
 })
 ```
 
-# Cohesive Layers In Action
+# System Design
+
+## Cohesive Layers In Action
 
 Here is an example file breakdown for a coehsive layered ecommerce system that is written in typescript.
 
@@ -885,43 +1279,43 @@ Here is an example file breakdown for a coehsive layered ecommerce system that i
 /src/inventory/services/models/InventoryChecks.ts
 ```
 
-# System Design - Terminology
+## Terminology
 
-#### System
+### System
 
 The singular complete unit of computer code with implementations
 
-#### Package
+### Package
 
 A collection of domains.
 
-#### Domain
+### Domain
 
 A highly cohesive grouping of code that adds features and capabilities to the overall system. This is the primary area where "like" business functionality lives.
 
 > **Deprecation:** The `App` type and `core.apps` config key are deprecated aliases for `Domain` and `core.domains`. New code should use `domains` / `Domain`.
 
-#### Layer
+### Layer
 
 Code that fills a categorical need. Either entries/libs/utils/features/services
 
-#### Model
+### Model
 
 An abstract description of a type of data. Similar to the idea of a class.
 
-# System Design - Domain and Layer Loading
+## Domain and Layer Loading
 
 The system is started up according to the configuration file for your server. Inside the configuration you specify the order of the domains via `core.domains`, and the order of the layers via `core.layerOrder`. This allows you to customize and create new layers, as well as put your domains at whatever layer you decide.
 
 Each domain is loaded in order, and each layer within that domain is loaded in order. This increasing stack of layer dependencies, are provided to each loaded layer, so that they have full access to the layers they are supposed to and the domains that have come before it.
 
-#### IMPORTANT
+### IMPORTANT
 
 Domains must be named uniquely across the system. Otherwise there will be name/layer collisions. As a result the system will check if a non unique name is found, and then an exception is thrown at system start.
 
-# System Design - Naming Standards
+## Naming Standards
 
-## Directories
+### Directories
 
 The `src/` directory should contain sub-folders that are domains, and should generally be singular, unless it doesn't read well. Example: `src/auth` or `src/inventories`.
 
@@ -933,7 +1327,48 @@ Inside of these domain folders, there should be the layers of the domain, which 
 
 Because this framework, loads all of the layers at runtime, there are many situations where it is best to not configure things until they are needed. An example would be a database connection. Instead of configuring this connection in the base level of a `create()` function, it is often better to create a function inside of `create()` that the other functions use, when they are actually needed. And then further, memoizing that function call so that subsequent calls get the same object again and again.
 
-The biggest reason for this is performance.
+The biggest reason for this is Load System performance as well as Execution/Request time performance.
+
+## Example:
+
+```typescript
+import {
+  memoizeValue,
+  memoizeValueSync,
+  ServicesContext,
+  CrossLayerProps,
+} from '@node-in-layers/core'
+
+export const create = (context: ServicesContext<MyConfig>) => {
+  // Sync memoization: only executed once on first call; subsequent calls return the cached config.
+  const _getConfig = memoizeValueSync(() => {
+    const dbConfig = context.config.myDomain.database
+    return {
+      connectionString: `postgres://${dbConfig.host}:${dbConfig.port}/${dbConfig.name}`,
+      poolSize: dbConfig.poolSize ?? 10,
+    }
+  })
+
+  // Async memoization: only executed once on first call (safe under concurrent calls via AsyncLock);
+  // subsequent calls resolve to the same cached database connection.
+  const _getDbConnection = memoizeValue(async () => {
+    const { connectionString, poolSize } = _getConfig()
+    return connectToDatabase(connectionString, { poolSize })
+  })
+
+  const findUserById = async (
+    id: string,
+    crossLayerProps?: CrossLayerProps
+  ) => {
+    const db = await _getDbConnection()
+    return db.query('SELECT * FROM users WHERE id = $1', [id])
+  }
+
+  return {
+    findUserById,
+  }
+}
+```
 
 # Additional Noteworthy Features
 
@@ -1097,11 +1532,13 @@ You can setup the server by setting up Cursor (or similar) with this configurati
 
 You can learn more about this here [Knowledge MCP](./knowledge-mcp/README.md)
 
-## FAQ
+# FAQ
 
 ### How do I prevent the framework from logging large or sensitive arguments or responses?
 
-Layer functions are wrapped so each call logs an “Executing …” line (with arguments) and an “Executed …” line (with the return value). For a **single downstream call** where you want those wrap logs to omit payloads, merge `logging.overrides.omitData` into the `crossLayerProps` you pass using `crossLayerPropsWithLoggingOverrides` from `@node-in-layers/core`:
+For functions that handle sensitive data (credentials, tokens, API keys, PII), prefer declaring a wireup-time policy directly on the function with `sanitizeLogging(fn, options?)`, `annotatedFunction({ ..., logging }, impl)`, or `withLoggingOptions(fn, options)` so no caller can accidentally log secrets—see [How to Sanitize A Function's Logs](#how-to-sanitize-a-functions-logs) above.
+
+For a **single downstream call** where you want wrap logs to omit or filter payloads, merge overrides into the `crossLayerProps` you pass using `crossLayerPropsWithLoggingOverrides` from `@node-in-layers/core`:
 
 ```typescript
 import { crossLayerPropsWithLoggingOverrides } from '@node-in-layers/core'

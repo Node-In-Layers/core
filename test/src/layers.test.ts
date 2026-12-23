@@ -3,7 +3,13 @@ import get from 'lodash/get'
 import sinon from 'sinon'
 import { Model, PrimaryKeyUuidProperty } from 'functional-models'
 import { features, services as layersServices } from '../../src/layers'
-import { annotatedFunction } from '../../src/libs.js'
+import {
+  annotatedFunction,
+  crossLayerPropsWithLoggingOverrides,
+  getFunctionLoggingOptions,
+  sanitizeLogging,
+  withLoggingOptions,
+} from '../../src/libs.js'
 import { DoNothingFetcher } from '../../src/internal-libs.js'
 import { createMockFs, validConfig2, validConfig3 } from '../mocks'
 import {
@@ -1451,6 +1457,737 @@ describe('/src/layers.ts', () => {
           assert.deepEqual(getCapturedFromService()?.requestInfo, {
             requestId: 'xyz-789',
           })
+        })
+      })
+
+      describe('wireup-time FunctionLoggingOptions & runtime CrossLayerLoggingOverrides', () => {
+        it('should inspect withLoggingOptions and annotatedFunction logging at wireup time, preserve metadata, and not leak to inner calls', async () => {
+          const authDomain = {
+            name: 'auth',
+            services: {
+              create: () => ({
+                findUser: (username: string) => ({
+                  id: `u-${username}`,
+                  username,
+                }),
+                mintToken: withLoggingOptions(
+                  (userId: string) => ({
+                    token: `jwt-for-${userId}`,
+                  }),
+                  { omitResponse: true }
+                ),
+                silentPing: withLoggingOptions(() => ({ ok: true }), {
+                  ignore: true,
+                }),
+              }),
+            },
+            features: {
+              create: (context: any) => ({
+                login: annotatedFunction(
+                  {
+                    functionName: 'login',
+                    domain: 'auth',
+                    args: z.object({
+                      request: z.object({
+                        username: z.string(),
+                        password: z.string(),
+                      }),
+                    }),
+                    returns: z.object({
+                      user: z.object({ id: z.string() }),
+                      token: z.string(),
+                      loginApproach: z.string(),
+                    }),
+                    logging: {
+                      includeArgs: ['request.username'],
+                      includeResponse: ['user.id', 'loginApproach'],
+                    },
+                  },
+                  async (props, crossLayerProps) => {
+                    const user = context.services.auth.findUser(
+                      props.request.username,
+                      crossLayerProps
+                    )
+                    const minted = context.services.auth.mintToken(
+                      user.id,
+                      crossLayerProps
+                    )
+                    context.services.auth.silentPing(crossLayerProps)
+                    return {
+                      user: { id: user.id },
+                      token: minted.token,
+                      loginApproach: 'password',
+                    }
+                  }
+                ),
+                wrappedAnnotated: withLoggingOptions(
+                  annotatedFunction(
+                    {
+                      functionName: 'wrappedAnnotated',
+                      domain: 'auth',
+                      args: z.object({
+                        username: z.string(),
+                        secret: z.string(),
+                      }),
+                      returns: z.object({ ok: z.boolean() }),
+                    },
+                    async () => ({ ok: true })
+                  ),
+                  { includeArgs: props => ({ username: props.username }) }
+                ),
+              }),
+            },
+          }
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [authDomain as any],
+              layerOrder: ['services', 'features'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          // Metadata preserved on both annotatedFunction and withLoggingOptions(annotatedFunction)
+          assert.isOk(layers.features.auth.login.schema)
+          assert.equal(layers.features.auth.login.functionName, 'login')
+          assert.equal(layers.features.auth.login.domain, 'auth')
+          assert.isOk(getFunctionLoggingOptions(layers.features.auth.login))
+          assert.isOk(layers.features.auth.wrappedAnnotated.schema)
+          assert.equal(
+            layers.features.auth.wrappedAnnotated.functionName,
+            'wrappedAnnotated'
+          )
+
+          // Caller passes overrides-only crossLayerProps trying to widen login's allowlist
+          const callerProps = crossLayerPropsWithLoggingOverrides({
+            includeArgs: ['request.username', 'request.password'],
+            includeResponse: ['token'],
+          })
+          const result = await layers.features.auth.login(
+            {
+              request: { username: 'alice', password: 'super-secret-password' },
+            },
+            callerProps
+          )
+          assert.deepEqual(result, {
+            user: { id: 'u-alice' },
+            token: 'jwt-for-u-alice',
+            loginApproach: 'password',
+          })
+
+          await layers.features.auth.wrappedAnnotated({
+            username: 'bob',
+            secret: 'do-not-log-bob-secret',
+          })
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          const serialized = JSON.stringify(messages)
+          assert.notInclude(serialized, 'super-secret-password')
+          assert.notInclude(serialized, 'jwt-for-u-alice')
+          assert.notInclude(serialized, 'do-not-log-bob-secret')
+
+          // login Executing log only has request.username
+          const loginExec = messages.find(
+            m =>
+              m.message === 'Executing features function' &&
+              m.function === 'login'
+          )
+          assert.deepEqual(loginExec.args, [{ request: { username: 'alice' } }])
+
+          // login Executed log was narrowed by caller's includeResponse: ['token'] intersecting with wireup ['user.id', 'loginApproach'] -> {}
+          const loginDone = messages.find(
+            m =>
+              m.message === 'Executed features function' &&
+              m.function === 'login'
+          )
+          assert.deepEqual(loginDone.result, {})
+
+          // findUser (inner service with no loggingOptions) STILL logs its full args & result (overrides did not leak!)
+          const findUserExec = messages.find(
+            m =>
+              m.message === 'Executing services function' &&
+              m.function === 'findUser'
+          )
+          const findUserDone = messages.find(
+            m =>
+              m.message === 'Executed services function' &&
+              m.function === 'findUser'
+          )
+          assert.deepEqual(findUserExec.args, ['alice'])
+          assert.deepEqual(findUserDone.result, {
+            id: 'u-alice',
+            username: 'alice',
+          })
+
+          // mintToken logs args, omits response
+          const mintExec = messages.find(
+            m =>
+              m.message === 'Executing services function' &&
+              m.function === 'mintToken'
+          )
+          const mintDone = messages.find(
+            m =>
+              m.message === 'Executed services function' &&
+              m.function === 'mintToken'
+          )
+          assert.deepEqual(mintExec.args, ['u-alice'])
+          assert.notProperty(mintDone, 'result')
+
+          // silentPing produced ZERO wrap logs
+          assert.isUndefined(messages.find(m => m.function === 'silentPing'))
+
+          // wrappedAnnotated selector ran and logged only username
+          const wrappedExec = messages.find(
+            m =>
+              m.message === 'Executing features function' &&
+              m.function === 'wrappedAnnotated'
+          )
+          assert.deepEqual(wrappedExec.args, { username: 'bob' })
+        })
+
+        it('should honor withLoggingOptions on custom modelCrudsFactory functions', async () => {
+          const SecretsModel = {
+            create: (props: any) =>
+              props.Model({
+                pluralName: 'Secrets',
+                namespace: 'vault',
+                properties: {
+                  id: PrimaryKeyUuidProperty(),
+                },
+              }),
+          }
+          const vaultDomain = {
+            name: 'vault',
+            models: { Secrets: SecretsModel },
+            services: { create: () => ({}) },
+          }
+          const customFactory = (model: any) => ({
+            getModel: () => (typeof model === 'function' ? model() : model),
+            create: withLoggingOptions(
+              async (data: { id: string; secretValue: string }) => data,
+              {
+                includeArgs: ['id'],
+                omitResponse: true,
+              }
+            ),
+            retrieve: async () => undefined,
+            update: async () => ({}) as any,
+            delete: async () => undefined,
+            search: async () => ({ instances: [] }) as any,
+            bulkInsert: async () => undefined,
+            bulkDelete: async () => undefined,
+          })
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [vaultDomain as any],
+              layerOrder: ['services'],
+              modelCruds: true,
+              modelCrudsFactory: customFactory as any,
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          await layers.services.vault.cruds.Secrets.create({
+            id: 'sec-1',
+            secretValue: 'ultra-secret-value',
+          })
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          assert.notInclude(JSON.stringify(messages), 'ultra-secret-value')
+          const execMsg = messages.find(
+            m => m.message === 'Executing services function'
+          )
+          const doneMsg = messages.find(
+            m => m.message === 'Executed services function'
+          )
+          assert.deepEqual(execMsg.args, [{ id: 'sec-1' }])
+          assert.notProperty(doneMsg, 'result')
+        })
+
+        it('should honor sanitizeLogging defaults and selective undos through layer wireup', async () => {
+          const authDomain = {
+            name: 'auth',
+            services: {
+              create: () => ({
+                defaultSanitized: sanitizeLogging(
+                  async (creds: { username: string; password: string }) => ({
+                    userId: 'u-1',
+                    accessToken: `tok-${creds.password}`,
+                  })
+                ),
+                partialArgsSanitized: sanitizeLogging(
+                  async (creds: { username: string; password: string }) => ({
+                    userId: 'u-2',
+                    accessToken: `tok-${creds.password}`,
+                  }),
+                  {
+                    includeArgs: ['username'],
+                  }
+                ),
+                responseOnlySanitized: sanitizeLogging(
+                  async (keyId: string) => ({
+                    apiKey: `secret-key-${keyId}`,
+                  }),
+                  {
+                    omitArgs: false,
+                  }
+                ),
+              }),
+            },
+          }
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [authDomain as any],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          await layers.services.auth.defaultSanitized({
+            username: 'alice',
+            password: 'super-secret-password-1',
+          })
+          await layers.services.auth.partialArgsSanitized({
+            username: 'bob',
+            password: 'super-secret-password-2',
+          })
+          await layers.services.auth.responseOnlySanitized('key-42')
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          const serialized = JSON.stringify(messages)
+          assert.notInclude(serialized, 'super-secret-password-1')
+          assert.notInclude(serialized, 'super-secret-password-2')
+          assert.notInclude(serialized, 'secret-key-key-42')
+
+          const defaultExec = messages.find(
+            m =>
+              m.function === 'defaultSanitized' &&
+              m.message === 'Executing services function'
+          )
+          const defaultDone = messages.find(
+            m =>
+              m.function === 'defaultSanitized' &&
+              m.message === 'Executed services function'
+          )
+          assert.isDefined(defaultExec)
+          assert.isDefined(defaultDone)
+          assert.notProperty(defaultExec, 'args')
+          assert.notProperty(defaultDone, 'result')
+
+          const partialExec = messages.find(
+            m =>
+              m.function === 'partialArgsSanitized' &&
+              m.message === 'Executing services function'
+          )
+          const partialDone = messages.find(
+            m =>
+              m.function === 'partialArgsSanitized' &&
+              m.message === 'Executed services function'
+          )
+          assert.deepEqual(partialExec.args, [{ username: 'bob' }])
+          assert.notProperty(partialDone, 'result')
+
+          const respOnlyExec = messages.find(
+            m =>
+              m.function === 'responseOnlySanitized' &&
+              m.message === 'Executing services function'
+          )
+          const respOnlyDone = messages.find(
+            m =>
+              m.function === 'responseOnlySanitized' &&
+              m.message === 'Executed services function'
+          )
+          assert.deepEqual(respOnlyExec.args, ['key-42'])
+          assert.notProperty(respOnlyDone, 'result')
+        })
+      })
+
+      describe('ignoreLayerFunctions', () => {
+        it('should honor domain-level ignore ({ domain: true }) across services, features, and composite layers', async () => {
+          const restDomain = {
+            name: '@node-in-layers/rest-api/express',
+            services: {
+              create: () => ({
+                svcFn: () => 'svc-ok',
+              }),
+            },
+            features: {
+              create: () => ({
+                featFn: () => 'feat-ok',
+              }),
+            },
+            express: {
+              create: () => ({
+                addRoute: () => 'route-added',
+              }),
+            },
+          }
+          const consumerDomain = {
+            name: 'consumer',
+            express: {
+              create: (ctx: any) => {
+                ctx.express['@node-in-layers/rest-api/express'].addRoute()
+                return {
+                  consumerRoute: () => 'consumer-ok',
+                }
+              },
+            },
+          }
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [restDomain as any, consumerDomain as any],
+              layerOrder: ['services', 'features', ['entries', 'express']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+                ignoreLayerFunctions: {
+                  '@node-in-layers/rest-api/express': true,
+                },
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          layers.services['@node-in-layers/rest-api/express'].svcFn()
+          layers.features['@node-in-layers/rest-api/express'].featFn()
+          layers.express['@node-in-layers/rest-api/express'].addRoute()
+          layers.express.consumer.consumerRoute()
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          const restLogs = messages.filter(
+            m =>
+              typeof m.logger === 'string' &&
+              m.logger.startsWith('@node-in-layers/rest-api/express:')
+          )
+          const consumerLogs = messages.filter(
+            m => m.function === 'consumerRoute'
+          )
+          assert.equal(restLogs.length, 0)
+          assert.isAtLeast(consumerLogs.length, 2)
+        })
+
+        it('should ignore ONLY the specified function in nested syntax ({ domain: { express: { addRoute: true } } }) and still log sibling functions', async () => {
+          const restDomain = {
+            name: '@node-in-layers/rest-api/express',
+            express: {
+              create: () => ({
+                addRoute: () => 'route-added',
+                getApp: () => 'app-ok',
+              }),
+            },
+          }
+          const consumerDomain = {
+            name: 'consumer',
+            express: {
+              create: (ctx: any) => {
+                // Called at loadLayers() time
+                ctx.express['@node-in-layers/rest-api/express'].addRoute()
+                return {}
+              },
+            },
+          }
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [restDomain as any, consumerDomain as any],
+              layerOrder: ['services', 'features', ['entries', 'express']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+                ignoreLayerFunctions: {
+                  '@node-in-layers/rest-api/express': {
+                    express: {
+                      addRoute: true,
+                    },
+                  },
+                },
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          // Verify nothing was logged for addRoute during loadLayers()
+          const loadTimeMessages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          assert.equal(
+            loadTimeMessages.filter(m => m.function === 'addRoute').length,
+            0
+          )
+
+          // Verify sibling getApp IS still log-wrapped
+          layers.express['@node-in-layers/rest-api/express'].getApp()
+          const allMessages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          assert.equal(
+            allMessages.filter(m => m.function === 'addRoute').length,
+            0
+          )
+          assert.isAtLeast(
+            allMessages.filter(m => m.function === 'getApp').length,
+            2
+          )
+        })
+
+        it('should NOT ignore a layer when nested function ignore is explicitly false', async () => {
+          const restDomain = {
+            name: '@node-in-layers/rest-api/express',
+            express: {
+              create: () => ({
+                addRoute: () => 'route-added',
+                getApp: () => 'app-ok',
+              }),
+            },
+          }
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [restDomain as any],
+              layerOrder: ['services', 'features', ['entries', 'express']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+                ignoreLayerFunctions: {
+                  '@node-in-layers/rest-api/express': {
+                    express: {
+                      addRoute: false,
+                    },
+                  },
+                },
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          layers.express['@node-in-layers/rest-api/express'].addRoute()
+          layers.express['@node-in-layers/rest-api/express'].getApp()
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          assert.isAtLeast(
+            messages.filter(m => m.function === 'addRoute').length,
+            2
+          )
+          assert.isAtLeast(
+            messages.filter(m => m.function === 'getApp').length,
+            2
+          )
+        })
+
+        it('should honor flat function keys, wildcard layer keys, and dotted domain names without mutating config', async () => {
+          const dottedDomain = {
+            name: 'my.dotted.domain',
+            services: {
+              create: () => ({
+                ignoredFn: () => 'ignored',
+                loggedFn: () => 'logged',
+              }),
+            },
+          }
+          const flatDomain = {
+            name: 'internalClient',
+            services: {
+              create: () => ({
+                getClient: () => 'client',
+                ping: () => 'pong',
+              }),
+            },
+            features: {
+              create: () => ({
+                sharedNoisy: () => 'noisy',
+                normalFeat: () => 'feat',
+              }),
+            },
+          }
+          const configuredIgnore = {
+            'internalClient.services.getClient': true,
+            'internalClient.*.sharedNoisy': true,
+            'my.dotted.domain': {
+              services: {
+                ignoredFn: true,
+              },
+            },
+          }
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [dottedDomain as any, flatDomain as any],
+              layerOrder: ['services', 'features'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+                ignoreLayerFunctions: configuredIgnore,
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          layers.services['my.dotted.domain'].ignoredFn()
+          layers.services['my.dotted.domain'].loggedFn()
+          layers.services.internalClient.getClient()
+          layers.services.internalClient.ping()
+          layers.features.internalClient.sharedNoisy()
+          layers.features.internalClient.normalFeat()
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          assert.equal(
+            messages.filter(m => m.function === 'ignoredFn').length,
+            0
+          )
+          assert.isAtLeast(
+            messages.filter(m => m.function === 'loggedFn').length,
+            2
+          )
+          assert.equal(
+            messages.filter(m => m.function === 'getClient').length,
+            0
+          )
+          assert.isAtLeast(
+            messages.filter(m => m.function === 'ping').length,
+            2
+          )
+          assert.equal(
+            messages.filter(m => m.function === 'sharedNoisy').length,
+            0
+          )
+          assert.isAtLeast(
+            messages.filter(m => m.function === 'normalFeat').length,
+            2
+          )
+          // Config object must NOT have been mutated with default otel key
+          assert.isUndefined(
+            (configuredIgnore as Record<string, unknown>)[
+              `${CoreNamespace.otel}.services`
+            ]
+          )
+        })
+
+        it('should honor nested model CRUD function ignore without ignoring sibling CRUD operations or regular layer functions', async () => {
+          const ItemModel = {
+            create: (props: any) =>
+              props.Model({
+                pluralName: 'Items',
+                namespace: 'shop',
+                properties: {
+                  id: PrimaryKeyUuidProperty(),
+                },
+              }),
+          }
+          const shopDomain = {
+            name: 'shop',
+            models: { Items: ItemModel },
+            services: {
+              create: () => ({
+                regularServiceFn: () => 'svc',
+              }),
+            },
+          }
+          const customFactory = (model: any) => ({
+            getModel: () => (typeof model === 'function' ? model() : model),
+            create: async (data: any) => data,
+            retrieve: async (id: string) => ({ id }),
+            update: async () => ({}) as any,
+            delete: async () => undefined,
+            search: async () => ({ instances: [] }) as any,
+            bulkInsert: async () => undefined,
+            bulkDelete: async () => undefined,
+          })
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [shopDomain as any],
+              layerOrder: ['services'],
+              modelCruds: true,
+              modelCrudsFactory: customFactory as any,
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+                ignoreLayerFunctions: {
+                  shop: {
+                    services: {
+                      Items: {
+                        create: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          await layers.services.shop.cruds.Items.create({ id: '1' })
+          await layers.services.shop.cruds.Items.retrieve('1')
+          layers.services.shop.regularServiceFn()
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          assert.equal(
+            messages.filter(m => m.function === 'cruds:Items:create').length,
+            0
+          )
+          assert.isAtLeast(
+            messages.filter(m => m.function === 'cruds:Items:retrieve').length,
+            2
+          )
+          assert.isAtLeast(
+            messages.filter(m => m.function === 'regularServiceFn').length,
+            2
+          )
         })
       })
     })

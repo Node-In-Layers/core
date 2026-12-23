@@ -22,7 +22,10 @@ import { JsonObj } from 'functional-models'
 import {
   createErrorObject,
   crossLayerPropsWithLoggingOverrides,
+  isErrorObject,
+  withLoggingOptions,
 } from '../../../src/libs.js'
+import { create as createOtelServices } from '../../../src/otel/services.js'
 
 // Utility to create a mock context
 const _getMockLogger = (context = undefined) => {
@@ -1196,6 +1199,553 @@ describe('/src/globals/logging.ts', () => {
                   )
                 })
               assert.isOk(actual)
+            })
+          })
+
+          describe('wireup-time FunctionLoggingOptions & runtime CrossLayerLoggingOverrides', () => {
+            it('should suppress Executing and Executed logs when wireup ignore is true while keeping crossLayerProps and functionCallId', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const receivedCrossLayer: any[] = []
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('myApp')
+                .getLayerLogger('features')
+                ._logWrapAsync(
+                  'silentFeature',
+                  async (log, payload: { secret: string }, crossLayer) => {
+                    receivedCrossLayer.push(crossLayer)
+                    log.info('inner-message')
+                    return { token: `tok-${payload.secret}` }
+                  },
+                  undefined,
+                  { ignore: true }
+                )
+
+              const actual = await wrappedFunc({ secret: 'top-secret' })
+              assert.deepEqual(actual, { token: 'tok-top-secret' })
+              const messages = mockLogMethod.getCalls().map(c => c.args[0])
+              assert.isUndefined(
+                messages.find(m => m.message === 'Executing features function')
+              )
+              assert.isUndefined(
+                messages.find(m => m.message === 'Executed features function')
+              )
+              assert.isOk(messages.find(m => m.message === 'inner-message'))
+              assert.isTrue(
+                Boolean(
+                  receivedCrossLayer[0]?.logging?.ids?.find(
+                    (id: LogId) => 'functionCallId' in id
+                  )
+                )
+              )
+            })
+
+            it('should still log caught exceptions when wireup ignore is true', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('myApp')
+                .getLayerLogger('services')
+                ._logWrapAsync(
+                  'failingSecretSvc',
+                  async () => {
+                    throw new Error('boom')
+                  },
+                  undefined,
+                  { ignore: true }
+                )
+
+              let thrown: unknown = undefined
+              try {
+                await wrappedFunc()
+              } catch (e) {
+                thrown = e
+              }
+              assert.instanceOf(thrown, Error)
+              const messages = mockLogMethod.getCalls().map(c => c.args[0])
+              assert.isUndefined(
+                messages.find(m => m.message === 'Executing services function')
+              )
+              assert.isOk(
+                messages.find(
+                  m => m.message === 'Function failed with an exception'
+                )
+              )
+            })
+
+            it('should independently omit args via omitArgs while keeping response', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('myApp')
+                .getLayerLogger('features')
+                ._logWrapAsync(
+                  'acceptSecret',
+                  async (_log, input: { apiKey: string }) => ({
+                    ok: Boolean(input.apiKey),
+                  }),
+                  undefined,
+                  { omitArgs: true }
+                )
+
+              await wrappedFunc({ apiKey: 'sk-123' })
+              const calls = mockLogMethod.getCalls().map(c => c.args[0])
+              const executing = calls.find(
+                m => m.message === 'Executing features function'
+              )
+              const executed = calls.find(
+                m => m.message === 'Executed features function'
+              )
+              assert.notProperty(executing, 'args')
+              assert.deepEqual(executed.result, { ok: true })
+            })
+
+            it('should independently omit response via omitResponse while keeping args', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('myApp')
+                .getLayerLogger('services')
+                ._logWrapAsync(
+                  'getSecret',
+                  async (_log, keyName: string) => ({
+                    value: `secret-${keyName}`,
+                  }),
+                  undefined,
+                  { omitResponse: true }
+                )
+
+              await wrappedFunc('STRIPE_KEY')
+              const calls = mockLogMethod.getCalls().map(c => c.args[0])
+              const executing = calls.find(
+                m => m.message === 'Executing services function'
+              )
+              const executed = calls.find(
+                m => m.message === 'Executed services function'
+              )
+              assert.deepEqual(executing.args, ['STRIPE_KEY'])
+              assert.notProperty(executed, 'result')
+            })
+
+            it('should opt-in partial log nested dot-paths for includeArgs and includeResponse', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('auth')
+                .getLayerLogger('features')
+                ._logWrapAsync(
+                  'login',
+                  async (
+                    _log,
+                    _props: {
+                      request: { username: string; password: string }
+                    }
+                  ) => ({
+                    user: { id: 'u-1', passwordHash: 'hash' },
+                    token: 'jwt-secret',
+                    refreshToken: 'refresh-secret',
+                    loginApproach: 'password',
+                  }),
+                  undefined,
+                  {
+                    includeArgs: ['request.username'],
+                    includeResponse: ['user.id', 'loginApproach'],
+                  }
+                )
+
+              await wrappedFunc({
+                request: { username: 'alice', password: 'super-secret-pw' },
+              })
+              const calls = mockLogMethod.getCalls().map(c => c.args[0])
+              const executing = calls.find(
+                m => m.message === 'Executing features function'
+              )
+              const executed = calls.find(
+                m => m.message === 'Executed features function'
+              )
+              assert.deepEqual(executing.args, [
+                { request: { username: 'alice' } },
+              ])
+              assert.deepEqual(executed.result, {
+                user: { id: 'u-1' },
+                loginApproach: 'password',
+              })
+              assert.notInclude(JSON.stringify(calls), 'super-secret-pw')
+              assert.notInclude(JSON.stringify(calls), 'jwt-secret')
+              assert.notInclude(JSON.stringify(calls), 'refresh-secret')
+              assert.notInclude(JSON.stringify(calls), 'passwordHash')
+            })
+
+            it('should support multi-arg indexed paths in includeArgs', () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('auth')
+                .getLayerLogger('services')
+                ._logWrapSync(
+                  'verifyCredentials',
+                  (
+                    _log,
+                    tenantId: string,
+                    creds: { username: string; password: string }
+                  ) => ({
+                    valid: Boolean(tenantId && creds.username),
+                  }),
+                  undefined,
+                  {
+                    includeArgs: ['0', '1.username'],
+                  }
+                )
+
+              wrappedFunc('tenant-9', {
+                username: 'bob',
+                password: 'hidden-password',
+              })
+              const executing = mockLogMethod
+                .getCalls()
+                .map(c => c.args[0])
+                .find(m => m.message === 'Executing services function')
+              assert.deepEqual(executing.args, {
+                '0': 'tenant-9',
+                '1': { username: 'bob' },
+              })
+              assert.notInclude(JSON.stringify(executing), 'hidden-password')
+            })
+
+            it('should support typed selector functions for includeArgs and includeResponse (including ErrorObject)', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('auth')
+                .getLayerLogger('features')
+                ._logWrapAsync(
+                  'loginWithSelector',
+                  async (
+                    _log,
+                    props: {
+                      username: string
+                      password: string
+                      fail?: boolean
+                    }
+                  ) => {
+                    if (props.fail) {
+                      return createErrorObject(
+                        'LOGIN_FAILED',
+                        'Invalid login',
+                        {
+                          password: props.password,
+                        }
+                      )
+                    }
+                    return { userId: 'u-42', token: 'secret-tok' }
+                  },
+                  undefined,
+                  {
+                    includeArgs: (props: { username: string }) => ({
+                      username: props.username,
+                    }),
+                    includeResponse: (res: any) =>
+                      isErrorObject(res)
+                        ? { errorCode: res.error.code }
+                        : { userId: res.userId },
+                  }
+                )
+
+              await wrappedFunc({
+                username: 'carol',
+                password: 'pw1',
+                fail: true,
+              })
+              const calls = mockLogMethod.getCalls().map(c => c.args[0])
+              const executing = calls.find(
+                m => m.message === 'Executing features function'
+              )
+              const executed = calls.find(
+                m => m.message === 'Executed features function'
+              )
+              assert.deepEqual(executing.args, { username: 'carol' })
+              assert.deepEqual(executed.result, { errorCode: 'LOGIN_FAILED' })
+              assert.notInclude(JSON.stringify(calls), 'pw1')
+            })
+
+            it('should fail closed on empty allowlists, primitive values, and throwing selectors', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const stderrStub = sinon
+                .stub(process.stderr, 'write')
+                .returns(true)
+              try {
+                const layerLogger = logger
+                  .getLogger(context)
+                  .getDomainLogger('sec')
+                  .getLayerLogger('services')
+
+                const emptyAllowlistFn = layerLogger._logWrapSync(
+                  'emptyAllow',
+                  (_log, props: { secret: string }) => ({
+                    token: props.secret,
+                  }),
+                  undefined,
+                  { includeArgs: [], includeResponse: [] }
+                )
+                emptyAllowlistFn({ secret: 's1' })
+
+                const primitiveFn = layerLogger._logWrapSync(
+                  'primitiveSecret',
+                  (_log, rawSecret: string) => `ret-${rawSecret}`,
+                  undefined,
+                  { includeArgs: ['username'], includeResponse: ['id'] }
+                )
+                primitiveFn('raw-api-key-999')
+
+                const throwingSelectorFn = layerLogger._logWrapSync(
+                  'badSelector',
+                  (_log, props: { secret: string }) => ({
+                    token: props.secret,
+                  }),
+                  undefined,
+                  {
+                    includeArgs: () => {
+                      throw new Error('args filter failed')
+                    },
+                    includeResponse: () => {
+                      throw new Error('response filter failed')
+                    },
+                  }
+                )
+                const result = throwingSelectorFn({ secret: 'must-not-leak' })
+                assert.deepEqual(result, { token: 'must-not-leak' })
+
+                const allLogs = mockLogMethod.getCalls().map(c => c.args[0])
+                const serialized = JSON.stringify(allLogs)
+                assert.notInclude(serialized, 's1')
+                assert.notInclude(serialized, 'raw-api-key-999')
+                assert.notInclude(serialized, 'must-not-leak')
+                allLogs.forEach(entry => {
+                  assert.notProperty(entry, 'args')
+                  assert.notProperty(entry, 'result')
+                })
+              } finally {
+                stderrStub.restore()
+              }
+            })
+
+            it('should enforce wireup-time policy as a non-negotiable ceiling over runtime overrides', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const wrappedFunc = logger
+                .getLogger(context)
+                .getDomainLogger('auth')
+                .getLayerLogger('features')
+                ._logWrapAsync(
+                  'lockedLogin',
+                  async (
+                    _log,
+                    _props: {
+                      username: string
+                      tenantId: string
+                      password: string
+                    }
+                  ) => ({
+                    userId: 'u-7',
+                    token: 'jwt-7',
+                  }),
+                  undefined,
+                  {
+                    includeArgs: ['username', 'tenantId'],
+                    omitResponse: true,
+                  }
+                )
+
+              const callerAttemptsToWiden = crossLayerPropsWithLoggingOverrides(
+                {
+                  omitResponse: false,
+                  includeArgs: ['username', 'password'],
+                  includeResponse: ['token'],
+                }
+              )
+              await wrappedFunc(
+                {
+                  username: 'dave',
+                  tenantId: 't-7',
+                  password: 'secret-password',
+                },
+                callerAttemptsToWiden
+              )
+
+              const calls = mockLogMethod.getCalls().map(c => c.args[0])
+              const executing = calls.find(
+                m => m.message === 'Executing features function'
+              )
+              const executed = calls.find(
+                m => m.message === 'Executed features function'
+              )
+              // Narrowed to username only; password is NEVER exposed; response remains omitted
+              assert.deepEqual(executing.args, [{ username: 'dave' }])
+              assert.notProperty(executed, 'result')
+              assert.notInclude(JSON.stringify(calls), 'secret-password')
+              assert.notInclude(JSON.stringify(calls), 'jwt-7')
+            })
+
+            it('should honor options.logging in FunctionLogger.wrapStep', async () => {
+              const { context, logger, mockLogMethod } = _getMockLogger()
+              const innerLog = logger
+                .getLogger(context)
+                .getDomainLogger('auth')
+                .getLayerLogger('features')
+                .getInnerLogger('parentFn')
+
+              const res = await innerLog.wrapStep(
+                'secretStep',
+                async () => ({ userId: 'u-1', token: 'secret-token' }),
+                {
+                  args: [{ username: 'eve', password: 'pw' }],
+                  logging: {
+                    includeArgs: ['username'],
+                    includeResponse: ['userId'],
+                  },
+                }
+              )
+              assert.deepEqual(res, { userId: 'u-1', token: 'secret-token' })
+              const calls = mockLogMethod.getCalls().map(c => c.args[0])
+              const executing = calls.find(
+                m => m.message === 'Executing features function'
+              )
+              const executed = calls.find(
+                m => m.message === 'Executed features function'
+              )
+              assert.deepEqual(executing.args, [{ username: 'eve' }])
+              assert.deepEqual(executed.result, { userId: 'u-1' })
+              assert.notInclude(JSON.stringify(calls), 'secret-token')
+              assert.notInclude(JSON.stringify(calls), '"pw"')
+            })
+
+            it('should align OTel wrapSpanEvents with ignore, omitArgs/omitResponse, and opt-in include filters without double-invoking selectors', async () => {
+              const recordedSpanEvents: Array<{
+                name: string
+                attrs?: Record<string, unknown>
+              }> = []
+              const runWithTraceCalls: any[] = []
+              const fakeOtel = {
+                runWithTraceAndMetrics: (opts: any, fn: () => any) => {
+                  runWithTraceCalls.push(opts)
+                  const fakeSpan = {
+                    addEvent: (
+                      name: string,
+                      attrs?: Record<string, unknown>
+                    ) => {
+                      recordedSpanEvents.push({ name, attrs })
+                    },
+                    setAttribute: () => undefined,
+                    setStatus: () => undefined,
+                    end: () => undefined,
+                  }
+                  const wrap = opts.wrapSpanEvents
+                  if (
+                    wrap &&
+                    !wrap.omitWrapPayload &&
+                    !wrap.omitArgs &&
+                    wrap.argsForExecuting !== undefined
+                  ) {
+                    fakeSpan.addEvent('nil.execute.start', {
+                      args: wrap.argsForExecuting,
+                    })
+                  }
+                  const result = fn()
+                  return Promise.resolve(result).then(r => {
+                    if (
+                      wrap &&
+                      !wrap.omitWrapPayload &&
+                      wrap.recordResult &&
+                      !wrap.omitResponse
+                    ) {
+                      const payload = wrap.formatResult
+                        ? wrap.formatResult(r)
+                        : r
+                      if (payload !== undefined) {
+                        fakeSpan.addEvent('nil.execute.end', {
+                          result: payload,
+                        })
+                      }
+                    }
+                    return r
+                  })
+                },
+              }
+
+              const { context, logger, mockLogMethod } = _getMockLogger({
+                services: {
+                  [CoreNamespace.otel]: fakeOtel,
+                },
+              })
+              const responseSelectorSpy = sinon.spy((res: any) => ({
+                userId: res.userId,
+              }))
+              const layerLogger = logger
+                .getLogger(context)
+                .getDomainLogger('auth')
+                .getLayerLogger('features')
+
+              // 1. Opt-in partial filter: OTel events carry ONLY filtered payloads, selector invoked once
+              const partialFn = layerLogger._logWrapAsync(
+                'partialOtel',
+                async (
+                  _log,
+                  _props: { username: string; password: string }
+                ) => ({
+                  userId: 'u-10',
+                  token: 'secret-jwt-10',
+                }),
+                undefined,
+                {
+                  includeArgs: ['username'],
+                  includeResponse: responseSelectorSpy,
+                }
+              )
+              await partialFn({ username: 'zoe', password: 'pw-10' })
+              assert.equal(responseSelectorSpy.callCount, 1)
+              assert.deepEqual(recordedSpanEvents, [
+                {
+                  name: 'nil.execute.start',
+                  attrs: { args: [{ username: 'zoe' }] },
+                },
+                {
+                  name: 'nil.execute.end',
+                  attrs: { result: { userId: 'u-10' } },
+                },
+              ])
+
+              // 2. ignore: true still creates OTel span but records zero wrap payload events and zero wrap logs
+              recordedSpanEvents.length = 0
+              mockLogMethod.resetHistory()
+              const ignoredFn = layerLogger._logWrapAsync(
+                'ignoredOtel',
+                async (_log, _props: { secret: string }) => ({ secret: 'out' }),
+                undefined,
+                { ignore: true }
+              )
+              await ignoredFn({ secret: 'in' })
+              assert.equal(runWithTraceCalls.length, 2)
+              assert.deepEqual(recordedSpanEvents, [])
+              assert.equal(mockLogMethod.callCount, 0)
+
+              // 3. Real createOtelServices sanity check (module import stays valid)
+              assert.isFunction(createOtelServices)
+              // 4. Function decorated with withLoggingOptions is inspected when passed directly to _logWrap
+              const decorated = withLoggingOptions(
+                (_log: any, props: { username: string; password: string }) => ({
+                  ok: Boolean(props.username),
+                }),
+                { includeArgs: ['username'] }
+              )
+              const wrappedDecorated = layerLogger._logWrapSync(
+                'decoratedDirect',
+                decorated
+              )
+              wrappedDecorated({ username: 'leo', password: 'pw-leo' })
+              const directExec = mockLogMethod
+                .getCalls()
+                .map(c => c.args[0])
+                .find(m => m.message === 'Executing features function')
+              assert.deepEqual(directExec.args, [{ username: 'leo' }])
             })
           })
         })

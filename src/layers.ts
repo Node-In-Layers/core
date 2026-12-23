@@ -26,12 +26,18 @@ import {
 } from './types.js'
 import {
   createCrossLayerProps,
+  getFunctionLoggingOptions,
   getOtelForwardBaggageFromConfig,
 } from './libs.js'
 import {
   DoNothingFetcher,
   getCoreDomains,
+  getEffectiveIgnoreLayerFunctions,
   getLayersUnavailable,
+  isLayerFunctionIgnored,
+  isLayerIgnored,
+  isModelCrudsFunctionIgnored,
+  isModelCrudsIgnored,
 } from './internal-libs.js'
 import { memoizeValueSync } from './utils.js'
 import { OtelServicesLayer } from './otel/types.js'
@@ -332,7 +338,7 @@ export const features = {
       domainKey: string,
       domainValue: Record<string, any>,
       layerLogger: LayerContext['log'],
-      ignoreLayerFunctions: Record<string, any>,
+      ignoreLayerFunctions: Readonly<Record<string, unknown>>,
       crossLayerMergeOpts: ReturnType<typeof getOtelForwardBaggageFromConfig>
     ) => {
       assertNoContextProperty(domainKey, layerKey, domainValue)
@@ -343,8 +349,14 @@ export const features = {
             return [propertyName, func]
           }
 
-          const functionLevelKey = `${domainKey}.${layerKey}.${propertyName}`
-          if (get(ignoreLayerFunctions, functionLevelKey)) {
+          if (
+            isLayerFunctionIgnored(
+              ignoreLayerFunctions,
+              domainKey,
+              layerKey,
+              propertyName
+            )
+          ) {
             return [propertyName, func]
           }
 
@@ -371,7 +383,7 @@ export const features = {
     const _buildWrappedContextForLoad = (
       layerContext: LayerContext,
       layerLogger: LayerContext['log'],
-      ignoreLayerFunctions: Record<string, any>,
+      ignoreLayerFunctions: Readonly<Record<string, unknown>>,
       crossLayerMergeOpts: ReturnType<typeof getOtelForwardBaggageFromConfig>
     ) => {
       return Object.fromEntries(
@@ -387,8 +399,7 @@ export const features = {
               }
               assertNoContextProperty(domainKey, layerKey, domainValue)
 
-              const layerLevelKey = `${domainKey}.${layerKey}`
-              if (get(ignoreLayerFunctions, layerLevelKey)) {
+              if (isLayerIgnored(ignoreLayerFunctions, domainKey, layerKey)) {
                 return [domainKey, domainValue]
               }
 
@@ -432,7 +443,7 @@ export const features = {
       layerName: string,
       layerData: GenericLayer,
       layerLogger: LayerContext['log'],
-      ignoreLayerFunctions: Record<string, any>,
+      ignoreLayerFunctions: Readonly<Record<string, unknown>>,
       crossLayerMergeOpts: ReturnType<typeof getOtelForwardBaggageFromConfig>
     ) => {
       assertNoContextProperty(domainName, layerName, layerData)
@@ -443,11 +454,18 @@ export const features = {
             return [propertyName, func]
           }
 
-          const functionLevelKey = `${domainName}.${layerName}.${propertyName}`
-          if (get(ignoreLayerFunctions, functionLevelKey)) {
+          if (
+            isLayerFunctionIgnored(
+              ignoreLayerFunctions,
+              domainName,
+              layerName,
+              propertyName
+            )
+          ) {
             return [propertyName, func]
           }
 
+          const wireupLoggingOptions = getFunctionLoggingOptions(func)
           const newFunc = merge(
             layerLogger._logWrap(
               propertyName,
@@ -460,7 +478,9 @@ export const features = {
                   ...argsNoCrossLayer,
                   createCrossLayerProps(log, crossLayer, crossLayerMergeOpts)
                 )
-              }, func)
+              }, func),
+              undefined,
+              wireupLoggingOptions
             ),
             func
           )
@@ -660,13 +680,8 @@ export const features = {
         log: layerLogger,
       }) as LayerContext
 
-      const ignoreLayerFunctions = merge(
-        commonContext.config[CoreNamespace.root].logging
-          ?.ignoreLayerFunctions || {},
-        {
-          // We want to always ignore OTEL functions for wrapping.
-          [`${CoreNamespace.otel}.services`]: true,
-        }
+      const ignoreLayerFunctions = getEffectiveIgnoreLayerFunctions(
+        commonContext.config
       )
       const crossLayerMergeOpts = getOtelForwardBaggageFromConfig(
         commonContext.config
@@ -676,27 +691,30 @@ export const features = {
         !commonContext.config[CoreNamespace.root].noModelLogWrap &&
         layerContext[currentLayer]?.[domain.name]?.cruds
       ) {
-        const domainLevelKey = domain.name
-        const layerLevelKey = `${domain.name}.${currentLayer}`
-        if (
-          !get(ignoreLayerFunctions, layerLevelKey) &&
-          !get(ignoreLayerFunctions, domainLevelKey)
-        ) {
+        if (!isLayerIgnored(ignoreLayerFunctions, domain.name, currentLayer)) {
           const crudsContainer = layerContext[currentLayer][domain.name].cruds
           Object.entries(crudsContainer).forEach(([modelName, crudsObj]) => {
-            const modelLevelKey = `${domain.name}.${currentLayer}.${modelName}`
-            const globalModelLevelKey = `${domain.name}.*.${modelName}`
             if (
-              !get(ignoreLayerFunctions, modelLevelKey) &&
-              !get(ignoreLayerFunctions, globalModelLevelKey)
+              !isModelCrudsIgnored(
+                ignoreLayerFunctions,
+                domain.name,
+                currentLayer,
+                modelName
+              )
             ) {
               Object.entries(crudsObj as object).forEach(([funcName, func]) => {
-                const functionLevelKey = `${domain.name}.${currentLayer}.${modelName}.${funcName}`
                 if (
-                  !get(ignoreLayerFunctions, functionLevelKey) &&
+                  !isModelCrudsFunctionIgnored(
+                    ignoreLayerFunctions,
+                    domain.name,
+                    currentLayer,
+                    modelName,
+                    funcName
+                  ) &&
                   typeof func === 'function' &&
                   funcName !== 'getModel'
                 ) {
+                  const wireupLoggingOptions = getFunctionLoggingOptions(func)
                   const newFunc = merge(
                     layerLogger._logWrap(
                       `cruds:${modelName}:${funcName}`,
@@ -713,7 +731,8 @@ export const features = {
                           )
                         )
                       }, func),
-                      { model: modelName }
+                      { model: modelName },
+                      wireupLoggingOptions
                     ),
                     func
                   )
@@ -760,8 +779,11 @@ export const features = {
       )
 
       // Are we going to ignore any log wrapping for this domain's whole layer??
-      const layerLevelKey = `${domain.name}.${currentLayer}`
-      const shouldIgnore = get(ignoreLayerFunctions, layerLevelKey)
+      const shouldIgnore = isLayerIgnored(
+        ignoreLayerFunctions,
+        domain.name,
+        currentLayer
+      )
 
       const finalLayer = shouldIgnore
         ? layerWithInjectedMembers
@@ -823,9 +845,9 @@ export const features = {
             layer
           )
 
-          const ignoreLayerFunctions =
-            commonContext.config[CoreNamespace.root].logging
-              ?.ignoreLayerFunctions || {}
+          const ignoreLayerFunctions = getEffectiveIgnoreLayerFunctions(
+            commonContext.config
+          )
           const crossLayerMergeOpts = getOtelForwardBaggageFromConfig(
             commonContext.config
           )
@@ -854,8 +876,11 @@ export const features = {
           assertNoContextProperty(domain.name, layer, theLayer)
 
           // Are we going to ignore any log wrapping for this domain's whole layer??
-          const layerLevelKey = `${domain.name}.${layer}`
-          const shouldIgnore = get(ignoreLayerFunctions, layerLevelKey)
+          const shouldIgnore = isLayerIgnored(
+            ignoreLayerFunctions,
+            domain.name,
+            layer
+          )
 
           const finalLayer = shouldIgnore
             ? theLayer

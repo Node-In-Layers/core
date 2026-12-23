@@ -33,6 +33,22 @@ export type OtelConfig = Readonly<{
   forwardBaggage?: boolean
 }>
 
+export type IgnoreLayerFunctionsConfig = Readonly<
+  Record<
+    string,
+    | boolean
+    | Readonly<
+        Record<
+          string,
+          | boolean
+          | Readonly<
+              Record<string, boolean | Readonly<Record<string, boolean>>>
+            >
+        >
+      >
+  >
+>
+
 export type CoreConfig = Readonly<{
   logging: {
     logLevel: LogLevelNames
@@ -47,10 +63,7 @@ export type CoreConfig = Readonly<{
       layerName: string,
       functionName?: string
     ) => LogLevelNames
-    ignoreLayerFunctions?: Record<
-      string,
-      boolean | Record<string, Record<string, boolean> | boolean>
-    >
+    ignoreLayerFunctions?: IgnoreLayerFunctionsConfig
     otel?: OtelConfig
   }
   layerOrder: readonly LayerDescription[]
@@ -286,17 +299,20 @@ export type LayerLogger = Logger &
     _logWrap: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapAsync<T, A> | LogWrapSync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => (...a: A) => Promise<T> | T
     _logWrapAsync: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapAsync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => (...a: A) => Promise<T>
     _logWrapSync: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapSync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => (...a: A) => T
     getInnerLogger: (
       name: string,
@@ -359,8 +375,39 @@ export enum CommonLayerName {
 
 // --- Layers, Cross-Layer, and NIL Functions ---
 export type CrossLayerLoggingOverrides = Readonly<{
+  ignore?: boolean
   omitData?: boolean
+  omitArgs?: boolean
+  omitResponse?: boolean
+  includeArgs?: readonly string[]
+  includeResponse?: readonly string[]
 }>
+
+export type LogArgsInclude<
+  TArgs extends readonly unknown[] = readonly unknown[],
+> = readonly string[] | ((...args: TArgs) => unknown)
+
+export type LogResponseInclude<TResult = unknown> =
+  | readonly string[]
+  | ((result: TResult) => unknown)
+
+export type FunctionLoggingOptions<
+  TArgs extends readonly unknown[] = readonly unknown[],
+  TResult = unknown,
+> = Readonly<{
+  ignore?: boolean
+  omitData?: boolean
+  omitArgs?: boolean
+  omitResponse?: boolean
+  includeArgs?: LogArgsInclude<TArgs>
+  includeResponse?: LogResponseInclude<TResult>
+}>
+
+export type FunctionWithLoggingOptions<TFunc extends (...args: any[]) => any> =
+  TFunc &
+    Readonly<{
+      loggingOptions?: FunctionLoggingOptions<any, any>
+    }>
 
 export type CrossLayerLoggingOtel = Readonly<{
   baggage?: Readonly<Record<string, string>>
@@ -426,6 +473,10 @@ export type NilAnnotatedFunction<
   Readonly<{
     functionName: string
     domain: string
+    loggingOptions?: FunctionLoggingOptions<
+      readonly [TProps],
+      [TOutput] extends [void] ? void : Response<TOutput>
+    >
     schema: z.ZodFunction<
       z.ZodTuple<[ZodType<TProps>, ZodType<CrossLayerProps | undefined>]>,
       ZodType<NilFunctionReturn<TOutput>>
@@ -441,6 +492,10 @@ export type AnnotatedFunctionProps<
   description?: string
   args: ZodType<TProps>
   returns?: ZodType<TOutput extends void ? never : TOutput>
+  logging?: FunctionLoggingOptions<
+    readonly [TProps],
+    [TOutput] extends [void] ? void : Response<TOutput>
+  >
 }
 
 export const crossLayerPropsSchema: z.ZodType<CrossLayerProps>

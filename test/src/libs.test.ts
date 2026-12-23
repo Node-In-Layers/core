@@ -5,8 +5,12 @@ import { describe, it } from 'mocha'
 import z from 'zod'
 import {
   combineCrossLayerProps,
+  crossLayerPropsWithLoggingOverrides,
   crossLayerPropsWithOtelBaggage,
+  getFunctionLoggingOptions,
   getOtelBaggageFromCrossLayerProps,
+  withLoggingOptions,
+  sanitizeLogging,
   annotatedFunction,
   errorObjectSchema,
   createErrorObject,
@@ -746,6 +750,266 @@ describe('/src/libs.ts', () => {
       const actual = fn.domain
       const expected = 'myDomain'
       assert.equal(actual, expected)
+    })
+
+    it('should attach wireup-time logging options when props.logging is provided', () => {
+      const fn = annotatedFunction(
+        {
+          functionName: 'login',
+          domain: 'auth',
+          args: z.object({ username: z.string(), password: z.string() }),
+          returns: z.object({ userId: z.string(), token: z.string() }),
+          logging: {
+            includeArgs: ['username'],
+            includeResponse: ['userId'],
+          },
+        },
+        async (props: { username: string; password: string }) => ({
+          userId: `u-${props.username}`,
+          token: 'secret-jwt',
+        })
+      )
+      const actual = getFunctionLoggingOptions(fn)
+      const expected = {
+        includeArgs: ['username'],
+        includeResponse: ['userId'],
+      }
+      assert.deepEqual(actual, expected)
+    })
+  })
+
+  describe('#withLoggingOptions()', () => {
+    it('should attach loggingOptions without mutating the original function', () => {
+      const original = (input: { username: string; password: string }) => ({
+        ok: Boolean(input.username),
+      })
+      const wrapped = withLoggingOptions(original, {
+        includeArgs: ['username'],
+        omitResponse: true,
+      })
+
+      assert.isUndefined(getFunctionLoggingOptions(original))
+      assert.deepEqual(getFunctionLoggingOptions(wrapped), {
+        includeArgs: ['username'],
+        omitResponse: true,
+      })
+      assert.deepEqual(wrapped({ username: 'alice', password: 'secret' }), {
+        ok: true,
+      })
+    })
+
+    it('should preserve annotatedFunction metadata (schema, functionName, domain)', async () => {
+      const base = annotatedFunction(
+        {
+          functionName: 'login',
+          domain: 'auth',
+          description: 'Authenticate user',
+          args: z.object({ username: z.string(), password: z.string() }),
+          returns: z.object({ userId: z.string(), token: z.string() }),
+        },
+        async props => ({
+          userId: `id-${props.username}`,
+          token: 'tok-123',
+        })
+      )
+      const wrapped = withLoggingOptions(base, {
+        includeArgs: props => ({ username: props.username }),
+        includeResponse: ['userId'],
+      })
+
+      assert.equal(wrapped.functionName, 'login')
+      assert.equal(wrapped.domain, 'auth')
+      assert.strictEqual(wrapped.schema, base.schema)
+      assert.isFunction(getFunctionLoggingOptions(wrapped)?.includeArgs)
+      assert.deepEqual(getFunctionLoggingOptions(wrapped)?.includeResponse, [
+        'userId',
+      ])
+      const actual = await wrapped({ username: 'alice', password: 'pw' })
+      assert.deepEqual(actual, { userId: 'id-alice', token: 'tok-123' })
+    })
+
+    it('should merge nested withLoggingOptions fail-closed', () => {
+      const base = withLoggingOptions(
+        (props: { username: string; tenantId: string; password: string }) => ({
+          userId: props.username,
+          token: 'jwt',
+        }),
+        {
+          omitResponse: true,
+          includeArgs: ['username', 'tenantId'],
+        }
+      )
+      const outer = withLoggingOptions(base, {
+        omitResponse: false,
+        includeArgs: ['username', 'password'],
+      })
+
+      const actual = getFunctionLoggingOptions(outer)
+      const expected = {
+        omitResponse: true,
+        includeArgs: ['username'],
+      }
+      assert.deepEqual(actual, expected)
+    })
+  })
+
+  describe('#sanitizeLogging()', () => {
+    it('should preset omitArgs and omitResponse by default with no options', () => {
+      const original = (input: { username: string; password: string }) => ({
+        token: input.password,
+      })
+      const wrapped = sanitizeLogging(original)
+
+      assert.isUndefined(getFunctionLoggingOptions(original))
+      assert.deepEqual(getFunctionLoggingOptions(wrapped), {
+        omitArgs: true,
+        omitResponse: true,
+      })
+      assert.deepEqual(wrapped({ username: 'a', password: 'b' }), {
+        token: 'b',
+      })
+    })
+
+    it('should automatically undo omitArgs when includeArgs is provided while keeping omitResponse', () => {
+      const wrapped = sanitizeLogging(
+        (input: { username: string; password: string }) => ({
+          accessToken: input.password,
+        }),
+        {
+          includeArgs: ['username'],
+        }
+      )
+
+      assert.deepEqual(getFunctionLoggingOptions(wrapped), {
+        includeArgs: ['username'],
+        omitResponse: true,
+      })
+    })
+
+    it('should automatically undo omitResponse when includeResponse is provided while keeping omitArgs', () => {
+      const wrapped = sanitizeLogging(
+        (input: { password: string }) => ({
+          userId: 'u1',
+          accessToken: input.password,
+        }),
+        {
+          includeResponse: ['userId'],
+        }
+      )
+
+      assert.deepEqual(getFunctionLoggingOptions(wrapped), {
+        omitArgs: true,
+        includeResponse: ['userId'],
+      })
+    })
+
+    it('should allow explicitly undoing omitArgs, omitResponse, or omitData with false', () => {
+      const fn = (input: { id: string }) => ({ secret: input.id })
+
+      const argsOnly = sanitizeLogging(fn, { omitArgs: false })
+      assert.deepEqual(getFunctionLoggingOptions(argsOnly), {
+        omitResponse: true,
+      })
+
+      const responseOnly = sanitizeLogging(fn, { omitResponse: false })
+      assert.deepEqual(getFunctionLoggingOptions(responseOnly), {
+        omitArgs: true,
+      })
+
+      const neitherOmitted = sanitizeLogging(fn, { omitData: false })
+      assert.deepEqual(getFunctionLoggingOptions(neitherOmitted), {})
+    })
+
+    it('should keep omitArgs fail-closed when both omitArgs: true and includeArgs are passed', () => {
+      const wrapped = sanitizeLogging(
+        (input: { username: string; password: string }) => ({
+          ok: Boolean(input.username),
+        }),
+        {
+          omitArgs: true,
+          includeArgs: ['username'],
+        }
+      )
+
+      assert.deepEqual(getFunctionLoggingOptions(wrapped), {
+        omitArgs: true,
+        omitResponse: true,
+        includeArgs: ['username'],
+      })
+    })
+
+    it('should preserve annotatedFunction metadata and support typed selectors', () => {
+      const base = annotatedFunction(
+        {
+          functionName: 'login',
+          domain: 'auth',
+          args: z.object({ username: z.string(), password: z.string() }),
+          returns: z.object({ userId: z.string(), token: z.string() }),
+        },
+        async props => ({ userId: props.username, token: 'jwt' })
+      )
+
+      const wrapped = sanitizeLogging(base, {
+        includeArgs: props => ({ username: props.username }),
+      })
+
+      assert.equal(wrapped.functionName, 'login')
+      assert.equal(wrapped.domain, 'auth')
+      assert.strictEqual(wrapped.schema, base.schema)
+      assert.isFunction(getFunctionLoggingOptions(wrapped)?.includeArgs)
+      assert.isTrue(getFunctionLoggingOptions(wrapped)?.omitResponse)
+      assert.isUndefined(getFunctionLoggingOptions(wrapped)?.omitArgs)
+    })
+
+    it('should still respect fail-closed ceiling when wrapping an already restricted function', () => {
+      const inner = withLoggingOptions(
+        (input: { id: string; secret: string }) => ({ id: input.id }),
+        { omitArgs: true }
+      )
+      const outer = sanitizeLogging(inner, { omitArgs: false })
+
+      assert.deepEqual(getFunctionLoggingOptions(outer), {
+        omitArgs: true,
+        omitResponse: true,
+      })
+    })
+  })
+
+  describe('#getFunctionLoggingOptions()', () => {
+    it('should return undefined for non-functions and plain functions', () => {
+      assert.isUndefined(getFunctionLoggingOptions(null))
+      assert.isUndefined(getFunctionLoggingOptions({ loggingOptions: {} }))
+      assert.isUndefined(getFunctionLoggingOptions(() => 1))
+    })
+  })
+
+  describe('#crossLayerPropsWithLoggingOverrides()', () => {
+    it('should merge upgraded overrides fail-closed without weakening booleans or widening allowlists', () => {
+      const step1 = crossLayerPropsWithLoggingOverrides(
+        {
+          omitResponse: true,
+          includeArgs: ['request.username', 'request.tenantId'],
+        },
+        { logging: { ids: [{ requestId: 'r-1' }] } }
+      )
+      const actual = crossLayerPropsWithLoggingOverrides(
+        {
+          omitResponse: false,
+          omitArgs: false,
+          includeArgs: ['request.username', 'request.password'],
+        },
+        step1
+      )
+      const expected = {
+        logging: {
+          ids: [{ requestId: 'r-1' }],
+          overrides: {
+            omitResponse: true,
+            includeArgs: ['request.username'],
+          },
+        },
+      }
+      assert.deepEqual(actual, expected)
     })
   })
   describe('#createErrorObject()', () => {

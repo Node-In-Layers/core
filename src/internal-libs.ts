@@ -8,6 +8,7 @@ import {
   CoreNamespace,
   Domain,
   DomainConfig,
+  FunctionLoggingOptions,
   LayerDescription,
   LogLevel,
   LogLevelNames,
@@ -304,3 +305,222 @@ export const DoNothingFetcher: ModelInstanceFetcher = (
   model: any,
   primarykey: PrimaryKeyType
 ): Promise<PrimaryKeyType> => Promise.resolve(primarykey)
+
+const _isPlainRecord = (
+  value: unknown
+): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const _getRecordProp = (
+  obj: Readonly<Record<string, unknown>> | undefined,
+  key: string
+): unknown => {
+  if (!obj || !Object.prototype.hasOwnProperty.call(obj, key)) {
+    return undefined
+  }
+  return obj[key]
+}
+
+const _getSubRecord = (
+  obj: Readonly<Record<string, unknown>> | undefined,
+  key: string
+): Readonly<Record<string, unknown>> | undefined => {
+  const val = _getRecordProp(obj, key)
+  return _isPlainRecord(val) ? val : undefined
+}
+
+/**
+ * Builds the effective `ignoreLayerFunctions` map for layer loading without mutating config,
+ * always including the built-in ignore for `@node-in-layers/core/otel.services`.
+ */
+export const getEffectiveIgnoreLayerFunctions = (
+  config: Config
+): Readonly<Record<string, unknown>> => {
+  const configured =
+    config[CoreNamespace.root]?.logging?.ignoreLayerFunctions || {}
+  return {
+    ...configured,
+    // Always ignore OTEL service functions for wrapping.
+    [`${CoreNamespace.otel}.services`]: true,
+  }
+}
+
+/**
+ * Returns `true` when the entire domain is configured to skip log wrapping (`{ [domainName]: true }`).
+ */
+export const isDomainIgnored = (
+  ignoreLayerFunctions: Readonly<Record<string, unknown>> | undefined,
+  domainName: string
+): boolean => _getRecordProp(ignoreLayerFunctions, domainName) === true
+
+/**
+ * Returns `true` when an entire layer of a domain is configured to skip log wrapping.
+ * Requires strict `=== true` so nested function-level objects (e.g. `{ domain: { layer: { fn: true } } }`)
+ * do not accidentally ignore sibling functions in the layer.
+ */
+export const isLayerIgnored = (
+  ignoreLayerFunctions: Readonly<Record<string, unknown>> | undefined,
+  domainName: string,
+  layerName: string
+): boolean => {
+  if (isDomainIgnored(ignoreLayerFunctions, domainName)) {
+    return true
+  }
+  if (
+    _getRecordProp(ignoreLayerFunctions, `${domainName}.${layerName}`) ===
+      true ||
+    _getRecordProp(ignoreLayerFunctions, `${domainName}.*`) === true
+  ) {
+    return true
+  }
+  const domainEntry = _getSubRecord(ignoreLayerFunctions, domainName)
+  return (
+    _getRecordProp(domainEntry, layerName) === true ||
+    _getRecordProp(domainEntry, '*') === true
+  )
+}
+
+/**
+ * Returns `true` when a specific function in a domain's layer is configured to skip log wrapping,
+ * supporting domain-level, layer-level, wildcard-layer (`*`), flat-key, and nested-object forms.
+ */
+export const isLayerFunctionIgnored = (
+  ignoreLayerFunctions: Readonly<Record<string, unknown>> | undefined,
+  domainName: string,
+  layerName: string,
+  functionName: string
+): boolean => {
+  if (isLayerIgnored(ignoreLayerFunctions, domainName, layerName)) {
+    return true
+  }
+  if (
+    _getRecordProp(
+      ignoreLayerFunctions,
+      `${domainName}.${layerName}.${functionName}`
+    ) === true ||
+    _getRecordProp(ignoreLayerFunctions, `${domainName}.*.${functionName}`) ===
+      true
+  ) {
+    return true
+  }
+  const flatLayerEntry = _getSubRecord(
+    ignoreLayerFunctions,
+    `${domainName}.${layerName}`
+  )
+  if (_getRecordProp(flatLayerEntry, functionName) === true) {
+    return true
+  }
+  const domainEntry = _getSubRecord(ignoreLayerFunctions, domainName)
+  if (!domainEntry) {
+    return false
+  }
+  const layerEntry = _getSubRecord(domainEntry, layerName)
+  const wildcardLayerEntry = _getSubRecord(domainEntry, '*')
+  return (
+    _getRecordProp(layerEntry, functionName) === true ||
+    _getRecordProp(wildcardLayerEntry, functionName) === true ||
+    _getRecordProp(domainEntry, `${layerName}.${functionName}`) === true ||
+    _getRecordProp(domainEntry, `*.${functionName}`) === true
+  )
+}
+
+/**
+ * Returns `true` when all CRUD operations for a model in a domain's layer are configured to skip log wrapping.
+ */
+export const isModelCrudsIgnored = isLayerFunctionIgnored
+
+/**
+ * Returns `true` when a specific CRUD operation on a model is configured to skip log wrapping.
+ */
+export const isModelCrudsFunctionIgnored = (
+  ignoreLayerFunctions: Readonly<Record<string, unknown>> | undefined,
+  domainName: string,
+  layerName: string,
+  modelName: string,
+  funcName: string
+): boolean => {
+  if (
+    isModelCrudsIgnored(ignoreLayerFunctions, domainName, layerName, modelName)
+  ) {
+    return true
+  }
+  if (
+    _getRecordProp(
+      ignoreLayerFunctions,
+      `${domainName}.${layerName}.${modelName}.${funcName}`
+    ) === true ||
+    _getRecordProp(
+      ignoreLayerFunctions,
+      `${domainName}.*.${modelName}.${funcName}`
+    ) === true
+  ) {
+    return true
+  }
+  const flatModelEntry = _getSubRecord(
+    ignoreLayerFunctions,
+    `${domainName}.${layerName}.${modelName}`
+  )
+  const flatWildcardModelEntry = _getSubRecord(
+    ignoreLayerFunctions,
+    `${domainName}.*.${modelName}`
+  )
+  if (
+    _getRecordProp(flatModelEntry, funcName) === true ||
+    _getRecordProp(flatWildcardModelEntry, funcName) === true
+  ) {
+    return true
+  }
+  const domainEntry = _getSubRecord(ignoreLayerFunctions, domainName)
+  const layerModelEntry = _getSubRecord(
+    _getSubRecord(domainEntry, layerName),
+    modelName
+  )
+  const wildcardModelEntry = _getSubRecord(
+    _getSubRecord(domainEntry, '*'),
+    modelName
+  )
+  return (
+    _getRecordProp(layerModelEntry, funcName) === true ||
+    _getRecordProp(wildcardModelEntry, funcName) === true
+  )
+}
+
+/**
+ * Resolves {@link FunctionLoggingOptions} for `sanitizeLogging(fn, options?)`.
+ * Presets `{ omitArgs: true, omitResponse: true }` by default and lets callers
+ * selectively undo or refine each side via `includeArgs`, `includeResponse`,
+ * `omitArgs: false`, `omitResponse: false`, `omitData: false`, or `ignore: true`.
+ */
+export const resolveSanitizeLoggingOptions = <
+  TArgs extends readonly unknown[] = readonly unknown[],
+  TResult = unknown,
+>(
+  options?: FunctionLoggingOptions<TArgs, TResult>
+): FunctionLoggingOptions<TArgs, TResult> => {
+  const defaultOmit = options?.omitData !== false
+  const omitArgs =
+    options?.omitArgs !== undefined
+      ? options.omitArgs
+      : options?.includeArgs !== undefined
+        ? false
+        : defaultOmit
+  const omitResponse =
+    options?.omitResponse !== undefined
+      ? options.omitResponse
+      : options?.includeResponse !== undefined
+        ? false
+        : defaultOmit
+
+  return {
+    ...(options?.ignore === true ? { ignore: true } : {}),
+    ...(options?.omitData === true ? { omitData: true } : {}),
+    ...(omitArgs ? { omitArgs: true } : {}),
+    ...(omitResponse ? { omitResponse: true } : {}),
+    ...(options?.includeArgs !== undefined
+      ? { includeArgs: options.includeArgs }
+      : {}),
+    ...(options?.includeResponse !== undefined
+      ? { includeResponse: options.includeResponse }
+      : {}),
+  }
+}

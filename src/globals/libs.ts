@@ -47,12 +47,16 @@ export const combineLoggingProps = (
 }
 
 /**
- * Type guard for cross-layer props that carry logging ids.
+ * Type guard for cross-layer props that carry logging context (ids, overrides, or otel).
  */
 export const isCrossLayerLoggingProps = (
   maybe?: CrossLayerProps
 ): maybe is CrossLayerProps => {
-  return Boolean(get(maybe, 'logging.ids'))
+  return Boolean(
+    get(maybe, 'logging.ids') ||
+      get(maybe, 'logging.overrides') ||
+      get(maybe, 'logging.otel')
+  )
 }
 
 const MAX_CAP_DEPTH = 18
@@ -64,7 +68,6 @@ const CAP_SHRINK_BUDGET_RATIO = 0.5
 /**
  * Shrinks JSON-like `data` so JSON.stringify(result) tends to stay under `maxSize` characters.
  */
-// eslint-disable-next-line consistent-return
 export const capForLogging = (
   input,
   maxSize = MAX_LOG_CHARACTERS,

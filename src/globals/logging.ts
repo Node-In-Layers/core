@@ -11,6 +11,7 @@ import {
   getOtelForwardBaggageFromConfig,
   createErrorObject,
   isErrorObject,
+  getFunctionLoggingOptions,
 } from '../libs.js'
 import { getLogLevelNumber } from '../internal-libs.js'
 import {
@@ -28,8 +29,10 @@ import {
   LogMethod,
   RootLogger,
   CommonLayerName,
+  CrossLayerLoggingOverrides,
   CrossLayerProps,
   DomainLogger,
+  FunctionLoggingOptions,
   LogWrapAsync,
   LogWrapSync,
   MaybePromise,
@@ -46,7 +49,11 @@ import {
   combineLoggingProps,
   capForLogging,
 } from './libs.js'
-import { extractCrossLayerProps } from './internal-libs.js'
+import {
+  extractCrossLayerProps,
+  resolveEffectiveWrapLogging,
+  type ResolvedWrapLogging,
+} from './internal-libs.js'
 
 const MAX_LOGGING_ATTEMPTS = 5
 
@@ -73,6 +80,20 @@ type GetFunctionWrapLogLevel = (
   functionName?: string
 ) => LogLevelNames
 
+const resolveArgsForLogging = (
+  wrapPolicy: ResolvedWrapLogging,
+  argsForExecuting: readonly unknown[]
+) => {
+  if (wrapPolicy.omitArgs) {
+    return { shouldLog: false, payload: undefined }
+  }
+  if (wrapPolicy.filterArgs) {
+    const filtered = wrapPolicy.filterArgs(argsForExecuting, _logSinkFailure)
+    return { shouldLog: filtered !== undefined, payload: filtered }
+  }
+  return { shouldLog: true, payload: argsForExecuting }
+}
+
 const runLayerFunctionWrapBlock = <T, TConfig extends Config = Config>(
   context: CommonContext<TConfig>,
   input: Readonly<{
@@ -81,7 +102,7 @@ const runLayerFunctionWrapBlock = <T, TConfig extends Config = Config>(
     functionName: string
     funcLogger: Logger
     logLevel: LogLevelNames
-    omitWrapPayload: boolean
+    wrapPolicy: ResolvedWrapLogging
     argsForExecuting: readonly unknown[]
     execute: () => T | Promise<T>
   }>
@@ -92,28 +113,50 @@ const runLayerFunctionWrapBlock = <T, TConfig extends Config = Config>(
     functionName,
     funcLogger,
     logLevel,
-    omitWrapPayload,
+    wrapPolicy,
     argsForExecuting,
     execute,
   } = input
 
-  const doWork = () => {
+  const argsResolution = resolveArgsForLogging(wrapPolicy, argsForExecuting)
+  const getResponseResolution = memoizeValueSync((res: unknown) => {
+    if (wrapPolicy.omitResponse) {
+      return { shouldLog: false, payload: undefined }
+    }
+    if (wrapPolicy.filterResponse) {
+      const filtered = wrapPolicy.filterResponse(res, _logSinkFailure)
+      return { shouldLog: filtered !== undefined, payload: filtered }
+    }
+    return { shouldLog: true, payload: res }
+  })
+
+  const emitExecutedLog = (res: unknown) => {
+    if (wrapPolicy.ignore) {
+      return
+    }
+    const { shouldLog, payload } = getResponseResolution(res)
     funcLogger[logLevel](
-      `Executing ${layerName} function`,
-      omitWrapPayload
-        ? { layer: layerName }
-        : { layer: layerName, args: argsForExecuting }
+      `Executed ${layerName} function`,
+      shouldLog ? { result: payload } : {}
     )
+  }
+
+  const doWork = () => {
+    if (!wrapPolicy.ignore) {
+      funcLogger[logLevel](
+        `Executing ${layerName} function`,
+        argsResolution.shouldLog
+          ? { layer: layerName, args: argsResolution.payload }
+          : { layer: layerName }
+      )
+    }
     // eslint-disable-next-line functional/no-try-statements
     try {
       const result = execute()
       if (_isPromise(result)) {
         return result
           .then(r => {
-            funcLogger[logLevel](
-              `Executed ${layerName} function`,
-              omitWrapPayload ? {} : { result: r }
-            )
+            emitExecutedLog(r)
             return r
           })
           .catch(e => {
@@ -128,10 +171,7 @@ const runLayerFunctionWrapBlock = <T, TConfig extends Config = Config>(
             throw e
           })
       }
-      funcLogger[logLevel](
-        `Executed ${layerName} function`,
-        omitWrapPayload ? {} : { result }
-      )
+      emitExecutedLog(result)
       return result
     } catch (e) {
       funcLogger.error(
@@ -156,9 +196,16 @@ const runLayerFunctionWrapBlock = <T, TConfig extends Config = Config>(
         functionName,
         getIds: () => funcLogger.getIds(),
         wrapSpanEvents: {
-          argsForExecuting,
-          omitWrapPayload,
+          argsForExecuting: argsResolution.shouldLog
+            ? argsResolution.payload
+            : undefined,
+          omitArgs: wrapPolicy.omitArgs || !argsResolution.shouldLog,
+          omitResponse: wrapPolicy.omitResponse,
           recordResult: true,
+          formatResult: res => {
+            const { shouldLog, payload } = getResponseResolution(res)
+            return shouldLog ? payload : undefined
+          },
         },
       },
       doWork
@@ -238,7 +285,12 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
       const innerLogger = nestedGetInnerLogger(name, options?.crossLayerProps)
       return innerLogger.wrapStep(
         fn,
-        options?.args ? { args: options.args } : undefined
+        options?.args || options?.logging
+          ? {
+              ...(options?.args ? { args: options.args } : {}),
+              ...(options?.logging ? { logging: options.logging } : {}),
+            }
+          : undefined
       )
     }
     const funcLogger = options?.crossLayerProps
@@ -247,8 +299,12 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
         )
       : templateCore
     const wrapCrossLayer = options?.crossLayerProps || templateCrossLayer
-    const omitWrapPayload = Boolean(
-      get(wrapCrossLayer, 'logging.overrides.omitData')
+    const hopOverrides = get(wrapCrossLayer, 'logging.overrides') as
+      | CrossLayerLoggingOverrides
+      | undefined
+    const wrapPolicy = resolveEffectiveWrapLogging(
+      options?.logging,
+      hopOverrides
     )
     const logLevel = logLevelGetter(layerName, scopeName)
     const argsForExecuting = options?.args ?? []
@@ -258,7 +314,7 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
       functionName: name || scopeName,
       funcLogger,
       logLevel,
-      omitWrapPayload,
+      wrapPolicy,
       argsForExecuting,
       execute: fn,
     })
@@ -317,6 +373,7 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
       () => fn(functionLogger, ...argsForExecuting),
       {
         args: argsForExecuting,
+        ...(options?.logging ? { logging: options.logging } : {}),
       }
     )
   }
@@ -554,17 +611,20 @@ const _layerLogger = <TConfig extends Config = Config>(
     domain: string,
     functionName: string,
     func: TLogWrap,
-    additionalData?: Record<string, any>
+    additionalData?: Record<string, any>,
+    loggingOptions?: FunctionLoggingOptions
   ) => {
+    const wireupPolicy = loggingOptions ?? getFunctionLoggingOptions(func)
     return merge((...a: A) => {
       const [argsNoCrossLayer, crossLayer] = extractCrossLayerProps(a)
       const beforeFuncLogger = buildFunctionLogger(functionName, crossLayer)
       const funcLogger = additionalData
         ? beforeFuncLogger.applyData(additionalData)
         : beforeFuncLogger
-      const omitWrapPayload = Boolean(
-        get(crossLayer, 'logging.overrides.omitData')
-      )
+      const hopOverrides = get(crossLayer, 'logging.overrides') as
+        | CrossLayerLoggingOverrides
+        | undefined
+      const wrapPolicy = resolveEffectiveWrapLogging(wireupPolicy, hopOverrides)
       const logLevel = logLevelGetter(layerName, functionName)
       return runLayerFunctionWrapBlock(context, {
         layerName,
@@ -572,7 +632,7 @@ const _layerLogger = <TConfig extends Config = Config>(
         domain,
         funcLogger,
         logLevel,
-        omitWrapPayload,
+        wrapPolicy,
         argsForExecuting: argsNoCrossLayer,
         execute: () =>
           func(
@@ -599,32 +659,42 @@ const _layerLogger = <TConfig extends Config = Config>(
     >(
       functionName: string,
       func: TLogWrap,
-      additionalData?: Record<string, any>
-    ) => logWrap<T, A, TLogWrap>(domain, functionName, func, additionalData),
-    // eslint-disable-next-line functional/prefer-tacit
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
+    ) =>
+      logWrap<T, A, TLogWrap>(
+        domain,
+        functionName,
+        func,
+        additionalData,
+        loggingOptions
+      ),
     _logWrapAsync: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapAsync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => {
       return logWrap<T, A, LogWrapAsync<T, A>>(
         domain,
         functionName,
         func,
-        additionalData
+        additionalData,
+        loggingOptions
       )
     },
-    // eslint-disable-next-line functional/prefer-tacit
     _logWrapSync: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapSync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => {
       return logWrap<T, A, LogWrapSync<T, A>>(
         domain,
         functionName,
         func,
-        additionalData
+        additionalData,
+        loggingOptions
       )
     },
   })

@@ -34,6 +34,20 @@ describe('/src/globals/libs.ts', () => {
         isCrossLayerLoggingProps({ logging: { ids: [{ a: '1' }] } })
       )
     })
+    it('returns true for cross layer props with overrides only', () => {
+      assert.isTrue(
+        isCrossLayerLoggingProps({
+          logging: { overrides: { omitArgs: true } },
+        })
+      )
+    })
+    it('returns true for cross layer props with otel only', () => {
+      assert.isTrue(
+        isCrossLayerLoggingProps({
+          logging: { otel: { baggage: { tenant: 'acme' } } },
+        })
+      )
+    })
     it('returns false for non-cross layer props', () => {
       assert.isFalse(isCrossLayerLoggingProps({}))
     })
@@ -102,6 +116,17 @@ describe('/src/globals/libs.ts', () => {
       const logging = { logging: { ids: [{ id: v4() }] } }
       const [, props] = extractCrossLayerProps([1, logging])
       assert.deepEqual(props, logging)
+    })
+    it('extracts overrides-only crossLayerProps when ids are not yet present', () => {
+      const overridesOnly = crossLayerPropsWithLoggingOverrides({
+        omitArgs: true,
+      })
+      const [args, props] = extractCrossLayerProps([
+        { secret: 'shh' },
+        overridesOnly,
+      ])
+      assert.deepEqual(args, [{ secret: 'shh' }])
+      assert.deepEqual(props, overridesOnly)
     })
   })
 

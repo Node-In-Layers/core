@@ -12,7 +12,6 @@ const main = async () => {
     environment: 'dev',
   })
   // Example: Call a feature and print the result
-  // Features return Response<Output>: either the success output or an ErrorObject.
   const result = await system.features.coding.getCodeLibraryKnowledgeBase(
     'node-in-layers'
   )
@@ -26,4 +25,4 @@ const main = async () => {
 main()
 ```
 
-> **AI CALLOUT:** Never put business logic in entries. They should only handle input/output and call features. This keeps your system testable and maintainable. Always use `console.info` for meaningful outputs, and use the logger for internal details. Feature results are `Response<Output>`. Check `isErrorObject(result)` before treating the result as success data.
+> **AI CALLOUT:** Never put business logic in entries. They should only handle input/output and call features. This keeps your system testable and maintainable. Always use `console.info` for meaningful outputs, and use the logger for internal details.

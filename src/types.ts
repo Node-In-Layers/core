@@ -352,16 +352,130 @@ export type ErrorObject = Readonly<{
 }>
 
 /**
- * Per-hop options for automatic layer wrap logging. Values here are not forwarded
- * past the receiving call (see {@link createCrossLayerProps}).
+ * Per-hop runtime options for automatic layer wrap logging. Values here are not forwarded
+ * past the receiving call (see {@link createCrossLayerProps}), and cannot weaken any
+ * wireup-time {@link FunctionLoggingOptions} defined on the target function itself.
  * @interface
  */
 export type CrossLayerLoggingOverrides = Readonly<{
   /**
+   * When true, suppresses "Executing …" / "Executed …" wrap logs and OTel wrap payload
+   * events for this hop while preserving crossLayerProps, exception wrap logs, and OTel spans/metrics.
+   */
+  ignore?: boolean
+  /**
    * When true, "Executing …" / "Executed …" wrap logs omit args and result payloads.
    */
   omitData?: boolean
+  /**
+   * When true, "Executing …" wrap log and OTel start event omit args.
+   */
+  omitArgs?: boolean
+  /**
+   * When true, "Executed …" wrap log and OTel end event omit result.
+   */
+  omitResponse?: boolean
+  /**
+   * Opt-in allowlist of dot-path keys to include in the "Executing …" wrap log args
+   * (e.g. `['username']`, `['request.username']`, or `['0', '1.username']`).
+   * Anything not listed is omitted; non-object values fail closed.
+   */
+  includeArgs?: readonly string[]
+  /**
+   * Opt-in allowlist of dot-path keys to include in the "Executed …" wrap log result
+   * (e.g. `['user.id', 'loginApproach']`).
+   * Anything not listed is omitted; non-object values fail closed.
+   */
+  includeResponse?: readonly string[]
 }>
+
+/**
+ * Opt-in allowlist filter for Executing wrap log arguments.
+ * Either dot-path strings or a typed selector returning only safe fields to log.
+ */
+export type LogArgsInclude<
+  TArgs extends readonly unknown[] = readonly unknown[],
+> = readonly string[] | ((...args: TArgs) => unknown)
+
+/**
+ * Opt-in allowlist filter for Executed wrap log results.
+ * Either dot-path strings or a typed selector returning only safe fields to log.
+ */
+export type LogResponseInclude<TResult = unknown> =
+  | readonly string[]
+  | ((response: Awaited<TResult>) => unknown)
+
+/**
+ * Authoritative wireup-time logging policy declared on a layer function via
+ * {@link withLoggingOptions} or {@link AnnotatedFunctionProps.logging}.
+ * Inspected at layer load time and enforced as a non-negotiable ceiling over
+ * runtime {@link CrossLayerLoggingOverrides}.
+ */
+export type FunctionLoggingOptions<
+  TArgs extends readonly unknown[] = readonly unknown[],
+  TResult = unknown,
+> = Readonly<{
+  /**
+   * When true, suppresses "Executing …" / "Executed …" wrap logs and OTel wrap payload
+   * events while preserving crossLayerProps, exception wrap logs, and OTel spans/metrics.
+   */
+  ignore?: boolean
+  /**
+   * Shorthand to omit both args and result payloads from wrap logs and OTel span events.
+   */
+  omitData?: boolean
+  /**
+   * When true, "Executing …" wrap log and OTel start event omit args.
+   */
+  omitArgs?: boolean
+  /**
+   * When true, "Executed …" wrap log and OTel end event omit result.
+   */
+  omitResponse?: boolean
+  /**
+   * Opt-in allowlist for "Executing …" wrap log args and OTel start event.
+   * Anything not explicitly opted into is omitted.
+   */
+  includeArgs?: LogArgsInclude<TArgs>
+  /**
+   * Opt-in allowlist for "Executed …" wrap log result and OTel end event.
+   * Anything not explicitly opted into is omitted.
+   */
+  includeResponse?: LogResponseInclude<TResult>
+}>
+
+type IsCrossLayerPropsParam<T> = 0 extends 1 & T
+  ? false
+  : 'logging' extends keyof NonNullable<T>
+    ? CrossLayerProps extends T
+      ? true
+      : false
+    : false
+
+/**
+ * Strips an optional or required trailing {@link CrossLayerProps} parameter from a parameter tuple.
+ */
+export type StripTrailingCrossLayerProps<TArgs extends readonly unknown[]> =
+  TArgs extends readonly [...infer Rest, infer Last]
+    ? IsCrossLayerPropsParam<Last> extends true
+      ? Rest
+      : TArgs
+    : TArgs extends readonly [...infer Rest, (infer Last)?]
+      ? TArgs['length'] extends Rest['length']
+        ? TArgs
+        : IsCrossLayerPropsParam<Last> extends true
+          ? Rest
+          : TArgs
+      : TArgs
+
+/**
+ * A function decorated with wireup-time {@link FunctionLoggingOptions}.
+ */
+export type FunctionWithLoggingOptions<TFn extends (...args: any[]) => any> =
+  TFn &
+    Readonly<{
+      loggingOptions: FunctionLoggingOptions<any, any>
+    }>
 
 /**
  * OpenTelemetry-related data carried on {@link CrossLayerProps.logging}.
@@ -471,6 +585,8 @@ export type FunctionLogWrapOptions = Readonly<{
   args?: readonly unknown[]
   /** Merged into the per-invocation function logger (same as layer {@link CrossLayerProps}). */
   crossLayerProps?: CrossLayerProps
+  /** Optional logging policy applied to this wrapped step or function call. */
+  logging?: FunctionLoggingOptions
 }>
 
 /**
@@ -539,7 +655,8 @@ export type LayerLogger = Logger &
     _logWrap: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapAsync<T, A> | LogWrapSync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => (...a: A) => Promise<T> | T
     /**
      * Creates a logging wrap around a function. This should be used on asynchronous functions.
@@ -553,7 +670,8 @@ export type LayerLogger = Logger &
     _logWrapAsync: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapAsync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => (...a: A) => Promise<T>
     /**
      * Creates a logging wrap around a synchronous function. This should be used on synchronous functions.
@@ -567,7 +685,8 @@ export type LayerLogger = Logger &
     _logWrapSync: <T, A extends Array<any>>(
       functionName: string,
       func: LogWrapSync<T, A>,
-      additionalData?: Record<string, any>
+      additionalData?: Record<string, any>,
+      loggingOptions?: FunctionLoggingOptions
     ) => (...a: A) => T
     /**
      * The primary recommended way to log within a function. Creates a child logger scope,
@@ -998,6 +1117,26 @@ export type OtelConfig = Readonly<{
 }>
 
 /**
+ * Recursive config map for `logging.ignoreLayerFunctions`.
+ * Supports flat dot-delimited keys or nested objects at domain, layer, function, or model-CRUD granularity.
+ */
+export type IgnoreLayerFunctionsConfig = Readonly<
+  Record<
+    string,
+    | boolean
+    | Readonly<
+        Record<
+          string,
+          | boolean
+          | Readonly<
+              Record<string, boolean | Readonly<Record<string, boolean>>>
+            >
+        >
+      >
+  >
+>
+
+/**
  * The core configurations
  * @interface
  */
@@ -1046,36 +1185,40 @@ export type CoreConfig = Readonly<{
       functionName?: string
     ) => LogLevelNames
     /**
-     * Optional structure for NOT wrapping log messages around a layers function.
-     * domain -> layer -> function
+     * Optional structure for NOT wrapping log messages around a layer's functions.
+     * Supports flat dot-delimited keys or nested objects at domain, layer, function, or model-CRUD granularity:
+     * - Domain-level: `{ myDomain: true }`
+     * - Layer-level: `{ 'myDomain.services': true }` or `{ myDomain: { services: true } }`
+     * - Function-level: `{ 'myDomain.services.myFunc': true }`, `{ 'myDomain.*.myFunc': true }`, or `{ myDomain: { services: { myFunc: true } } }`
+     * - Model CRUD-level: `{ 'myDomain.services.MyModel': true }`, `{ 'myDomain.*.MyModel': true }`, `{ 'myDomain.services.MyModel.create': true }`, or `{ myDomain: { services: { MyModel: { create: true } } } }`
      *
-     * You can also ignore ALL functions in a domain's layer.
+     * Note: The domain segment must match the domain's exported `name` exactly (e.g. `'@node-in-layers/rest-api/express'`).
      *
      * @example
      * ```javascript
      * {
      *   ignoreLayerFunctions: {
      *     '@node-in-layers/rest-api/express': {
-     *       // We will ignore ALL of the express layer
+     *       // Ignore ALL of the express layer
      *       express: true,
      *
-     *       // Ignore specific functions.
+     *       // Ignore specific functions in the features layer (other functions still log)
      *       features: {
      *         modelCrudsRouter: true,
      *         modelCrudsController: true,
      *       }
      *     },
-     *     // This will ignore the entire layer.
-     *     'myDomain.layer': true,
+     *     // Ignore an entire domain (all layers)
+     *     'noisyDomain': true,
+     *     // Ignore an entire layer using flat key syntax
+     *     'myDomain.services': true,
+     *     // Ignore a single function using flat key syntax
+     *     'myDomain.features.myFunc': true,
      *   }
      * }
      * ```
-     * @interface
      */
-    ignoreLayerFunctions?: Record<
-      string,
-      boolean | Record<string, Record<string, boolean> | boolean>
-    >
+    ignoreLayerFunctions?: IgnoreLayerFunctionsConfig
     /**
      * OpenTelemetry configuration. When present, the otel domain can set up providers per signal (trace/logs/metrics). Enable per signal via .trace.enabled, .logs.enabled, .metrics.enabled.
      */
@@ -1441,6 +1584,13 @@ export type NilAnnotatedFunction<
       z.ZodTuple<[ZodType<TProps>, ZodType<CrossLayerProps | undefined>]>,
       ZodType<NilFunctionReturn<TOutput>>
     >
+    /**
+     * Optional wireup-time logging policy attached to this annotated function.
+     */
+    loggingOptions?: FunctionLoggingOptions<
+      [props: TProps],
+      [TOutput] extends [void] ? void : Response<TOutput>
+    >
   }>
 
 /**
@@ -1471,6 +1621,13 @@ export type AnnotatedFunctionProps<
    * The returns (if not a void)
    */
   returns?: ZodType<TOutput extends void ? never : TOutput>
+  /**
+   * Optional wireup-time logging policy for this function.
+   */
+  logging?: FunctionLoggingOptions<
+    [props: TProps],
+    [TOutput] extends [void] ? void : Response<TOutput>
+  >
 }
 
 /**
@@ -1492,11 +1649,41 @@ export const crossLayerPropsSchema = z
           .optional(),
         overrides: z
           .object({
+            ignore: z
+              .boolean()
+              .optional()
+              .describe(
+                'When true, suppresses layer Executing/Executed wrap logs and OTel wrap payload events for this hop.'
+              ),
             omitData: z
               .boolean()
               .optional()
               .describe(
                 'When true, layer wrap logs for this hop omit args and result payloads.'
+              ),
+            omitArgs: z
+              .boolean()
+              .optional()
+              .describe(
+                'When true, layer Executing wrap log for this hop omits args.'
+              ),
+            omitResponse: z
+              .boolean()
+              .optional()
+              .describe(
+                'When true, layer Executed wrap log for this hop omits result.'
+              ),
+            includeArgs: z
+              .array(z.string())
+              .optional()
+              .describe(
+                'Opt-in allowlist of dot-path keys to include in Executing wrap log args.'
+              ),
+            includeResponse: z
+              .array(z.string())
+              .optional()
+              .describe(
+                'Opt-in allowlist of dot-path keys to include in Executed wrap log result.'
               ),
           })
           .loose()

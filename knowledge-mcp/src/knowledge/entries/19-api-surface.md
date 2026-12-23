@@ -74,6 +74,26 @@ const crossLayerPropsWithLoggingOverrides: (
   crossLayerProps?: CrossLayerProps
 ) => CrossLayerProps
 
+const withLoggingOptions: <TFunc extends (...args: any[]) => any>(
+  func: TFunc,
+  options: FunctionLoggingOptions<
+    StripTrailingCrossLayerProps<Parameters<TFunc>>,
+    Awaited<ReturnType<TFunc>>
+  >
+) => FunctionWithLoggingOptions<TFunc>
+
+const sanitizeLogging: <TFunc extends (...args: any[]) => any>(
+  func: TFunc,
+  options?: FunctionLoggingOptions<
+    StripTrailingCrossLayerProps<Parameters<TFunc>>,
+    ReturnType<TFunc>
+  >
+) => FunctionWithLoggingOptions<TFunc>
+
+const getFunctionLoggingOptions: (
+  func: unknown
+) => FunctionLoggingOptions | undefined
+
 const combineCrossLayerProps: <
   TIn1 extends CrossLayerProps,
   TIn2 extends CrossLayerProps = CrossLayerProps,

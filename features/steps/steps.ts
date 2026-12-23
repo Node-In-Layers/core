@@ -23,8 +23,13 @@ import {
   LogFormat,
   LogLevelNames,
 } from '../../src/types.js'
+import z from 'zod'
 import { loadSystem } from '../../src/entries.js'
-import { crossLayerPropsWithLoggingOverrides } from '../../src/libs.js'
+import {
+  annotatedFunction,
+  crossLayerPropsWithLoggingOverrides,
+  withLoggingOptions,
+} from '../../src/libs.js'
 import { compositeLogger } from '../../src/globals/logging.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -273,6 +278,12 @@ const createDomainOmitDataServiceDemo = () => ({
       secretEcho: (payload: { secret: string }) => ({
         len: payload.secret.length,
       }),
+      silentHealthCheck: withLoggingOptions(
+        (payload: { secretToken: string }) => ({
+          ok: Boolean(payload.secretToken),
+        }),
+        { ignore: true }
+      ),
     }),
   },
   features: {
@@ -296,6 +307,28 @@ const createDomainOmitDataServiceDemo = () => ({
           next
         )
       },
+      loginWithPartialLog: annotatedFunction(
+        {
+          functionName: 'loginWithPartialLog',
+          domain: 'omitDataSvc',
+          args: z.object({
+            username: z.string(),
+            password: z.string(),
+          }),
+          returns: z.object({
+            userId: z.string(),
+            token: z.string(),
+          }),
+          logging: {
+            includeArgs: ['username'],
+            includeResponse: ['userId'],
+          },
+        },
+        async props => ({
+          userId: `user-${props.username}`,
+          token: 'super-secret-jwt-token',
+        })
+      ),
     }),
   },
 })
@@ -714,6 +747,72 @@ When('I call omit-data service with omitData disabled', async function () {
   const result = await this.system.features.omitDataSvc.callWithoutOmit()
   assert.deepStrictEqual(result, { len: 7 })
 })
+
+When('I call the opt-in partial logging login feature', async function () {
+  const attemptToWiden = crossLayerPropsWithLoggingOverrides({
+    includeArgs: ['username', 'password'],
+    includeResponse: ['userId', 'token'],
+  })
+  const result = await this.system.features.omitDataSvc.loginWithPartialLog(
+    { username: 'alice', password: 'never-log-this-password' },
+    attemptToWiden
+  )
+  assert.deepStrictEqual(result, {
+    userId: 'user-alice',
+    token: 'super-secret-jwt-token',
+  })
+})
+
+When('I call the ignored wrap logging service function', async function () {
+  const result = await this.system.services.omitDataSvc.silentHealthCheck({
+    secretToken: 'never-log-health-token',
+  })
+  assert.deepStrictEqual(result, { ok: true })
+})
+
+Then(
+  'the captured logs include username and userId without leaking password or token',
+  async function () {
+    const serialized = JSON.stringify(omitDataServiceMessages)
+    assert.ok(
+      !serialized.includes('never-log-this-password'),
+      'password must not appear in captured logs'
+    )
+    assert.ok(
+      !serialized.includes('super-secret-jwt-token'),
+      'token must not appear in captured logs'
+    )
+    const executing = omitDataServiceMessages.find(
+      (m: { message?: string; function?: string }) =>
+        m.message === 'Executing features function' &&
+        m.function === 'loginWithPartialLog'
+    )
+    assert.ok(executing, 'expected Executing features function log')
+    assert.deepStrictEqual(executing.args, [{ username: 'alice' }])
+
+    const executed = omitDataServiceMessages.find(
+      (m: { message?: string; function?: string }) =>
+        m.message === 'Executed features function' &&
+        m.function === 'loginWithPartialLog'
+    )
+    assert.ok(executed, 'expected Executed features function log')
+    assert.deepStrictEqual(executed.result, { userId: 'user-alice' })
+  }
+)
+
+Then(
+  'the captured logs contain no wrap messages for silentHealthCheck',
+  async function () {
+    const matches = omitDataServiceMessages.filter(
+      (m: { function?: string }) => m.function === 'silentHealthCheck'
+    )
+    assert.strictEqual(
+      matches.length,
+      0,
+      `expected zero wrap logs for silentHealthCheck, got ${JSON.stringify(matches)}`
+    )
+  }
+)
 
 Then(
   'the captured logs show Executing services function without args for secretEcho',
