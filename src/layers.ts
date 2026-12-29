@@ -10,22 +10,30 @@ import {
   CommonContext,
   Config,
   CoreNamespace,
+  DisposeFunction,
+  ErrorObject,
   FeaturesContext,
   GenericLayer,
   GetModelPropsFunc,
   LayerContext,
+  LayerLogger,
   LayerServices,
   LayerServicesLayer,
+  LogLevelNames,
+  Logger,
   MaybePromise,
   ModelConstructor,
   ModelCrudsFactory,
   ModelProps,
   PartialModelProps,
   ServicesContext,
+  Stack,
+  SystemLifecycleState,
   ModelCrudsFunctions,
 } from './types.js'
 import {
   createCrossLayerProps,
+  createErrorObject,
   getFunctionLoggingOptions,
   getOtelForwardBaggageFromConfig,
 } from './libs.js'
@@ -39,7 +47,7 @@ import {
   isModelCrudsFunctionIgnored,
   isModelCrudsIgnored,
 } from './internal-libs.js'
-import { memoizeValueSync } from './utils.js'
+import { memoizeValueSync, stack, state } from './utils.js'
 import { OtelServicesLayer } from './otel/types.js'
 import {
   getForeignKeyProperty,
@@ -56,6 +64,55 @@ const CONTEXT_TO_SKIP = {
   models: true,
   getModels: true,
   cruds: true,
+  dispose: true,
+}
+
+const DISPOSE_ERROR_CODE = 'DISPOSE_ERROR'
+const SYSTEM_DISPOSED_ERROR_PREFIX = 'System has been disposed'
+const DEFAULT_DISPOSE_LOG_LEVEL = LogLevelNames.debug
+const DEFAULT_DISPOSE_ERROR_LOG_LEVEL = LogLevelNames.error
+
+type DisposeEntry = Readonly<{
+  domainName: string
+  layerName: string
+  disposeFn: DisposeFunction
+  layerLogger: LayerLogger
+}>
+
+const _logAtLevel = (
+  logger: Logger,
+  level: LogLevelNames,
+  message: string,
+  dataOrError?: Record<string, any> | ErrorObject
+) => {
+  if (level === LogLevelNames.silent) {
+    return undefined
+  }
+  return logger[level](message, dataOrError)
+}
+
+const _guardDisposedFunction = <TFn extends (...args: any[]) => any>(
+  fn: TFn,
+  assertFn: () => void
+): TFn => {
+  return merge((...args: Parameters<TFn>): ReturnType<TFn> => {
+    assertFn()
+    return fn(...args)
+  }, fn) as TFn
+}
+
+const _guardLayerFunctions = (
+  layerData: GenericLayer,
+  assertFn: () => void
+): GenericLayer => {
+  return Object.fromEntries(
+    Object.entries(layerData).map(([propertyName, value]) => {
+      if (typeof value !== 'function') {
+        return [propertyName, value]
+      }
+      return [propertyName, _guardDisposedFunction(value, assertFn)]
+    })
+  )
 }
 
 export const name = CoreNamespace.layers
@@ -246,10 +303,76 @@ export const features = {
       []
     )
     const featuresLayerIndex = orderedLayers.indexOf('features')
+    const lifecycleState = state<SystemLifecycleState>(
+      SystemLifecycleState.Active
+    )
+    const disposePromiseState = state<Promise<void> | undefined>(undefined)
+    const disposedTargetsState = state<Readonly<Record<string, boolean>>>({})
+    const disposeStacks: Readonly<Record<string, Stack<DisposeEntry>>> =
+      orderedLayers.reduce<Record<string, Stack<DisposeEntry>>>(
+        (acc, layerName) =>
+          Object.assign({}, acc, {
+            [layerName]: stack<DisposeEntry>(),
+          }),
+        {}
+      )
     // eslint-disable-next-line functional/no-let
     let finalizedServicesDomains: Record<string, any> | undefined
     // eslint-disable-next-line functional/no-let
     let finalizedFeaturesDomains: Record<string, any> | undefined
+
+    const _markTargetDisposed = (layerName: string, domainName: string) => {
+      const current = disposedTargetsState.get().instance() || {}
+      disposedTargetsState.set({
+        ...current,
+        [`${layerName}:${domainName}`]: true,
+      })
+    }
+
+    const _assertNotDisposed = (layerName?: string, domainName?: string) => {
+      if (lifecycleState.get().instance() === SystemLifecycleState.Disposed) {
+        const target =
+          layerName && domainName
+            ? ` (cannot call ${domainName}:${layerName})`
+            : ''
+        throw new Error(
+          `${SYSTEM_DISPOSED_ERROR_PREFIX}${target}. Load a new system with loadSystem().`
+        )
+      }
+      if (layerName && domainName) {
+        const disposedTargets = disposedTargetsState.get().instance() || {}
+        if (disposedTargets[`${layerName}:${domainName}`]) {
+          throw new Error(
+            `${SYSTEM_DISPOSED_ERROR_PREFIX} (cannot call ${domainName}:${layerName}). Load a new system with loadSystem().`
+          )
+        }
+      }
+    }
+
+    const _extractAndRegisterDispose = (
+      domainName: string,
+      layerName: string,
+      layerData: GenericLayer,
+      layerLogger: LayerLogger
+    ): GenericLayer => {
+      if (typeof layerData.dispose === 'function') {
+        const layerStack = disposeStacks[layerName]
+        if (layerStack) {
+          layerStack.put({
+            domainName,
+            layerName,
+            disposeFn: layerData.dispose as DisposeFunction,
+            layerLogger,
+          })
+        }
+      }
+      if ('dispose' in layerData) {
+        return Object.fromEntries(
+          Object.entries(layerData).filter(([key]) => key !== 'dispose')
+        )
+      }
+      return layerData
+    }
 
     const _canAccessFeatures = (layer: string): boolean => {
       if (featuresLayerIndex === -1) {
@@ -262,12 +385,14 @@ export const features = {
     const _getServices = <TService extends Record<string, any>>(
       domain: string
     ): TService | undefined => {
+      _assertNotDisposed('services', domain)
       return finalizedServicesDomains?.[domain] as TService | undefined
     }
 
     const _getFeatures = <TFeature extends Record<string, any>>(
       domain: string
     ): TFeature | undefined => {
+      _assertNotDisposed('features', domain)
       return finalizedFeaturesDomains?.[domain] as TFeature | undefined
     }
 
@@ -447,6 +572,8 @@ export const features = {
       crossLayerMergeOpts: ReturnType<typeof getOtelForwardBaggageFromConfig>
     ) => {
       assertNoContextProperty(domainName, layerName, layerData)
+      const assertLayerNotDisposed = () =>
+        _assertNotDisposed(layerName, domainName)
       return Object.fromEntries(
         Object.entries(layerData).map(([propertyName, func]) => {
           const funcType = typeof func
@@ -462,7 +589,10 @@ export const features = {
               propertyName
             )
           ) {
-            return [propertyName, func]
+            return [
+              propertyName,
+              _guardDisposedFunction(func, assertLayerNotDisposed),
+            ]
           }
 
           const wireupLoggingOptions = getFunctionLoggingOptions(func)
@@ -484,7 +614,10 @@ export const features = {
             ),
             func
           )
-          return [propertyName, newFunc]
+          return [
+            propertyName,
+            _guardDisposedFunction(newFunc, assertLayerNotDisposed),
+          ]
         })
       )
     }
@@ -522,7 +655,7 @@ export const features = {
           }
           const models: Record<string, ModelConstructor> = domain.models
           // This function is added to the services context.
-          const getModels = memoizeValueSync(() => {
+          const memoizedGetModels = memoizeValueSync(() => {
             const defaultModelProps = defaultMf.getModelProps(
               layerContextWithGetters
             )
@@ -584,6 +717,9 @@ export const features = {
             )
             return modelsObj
           })
+          const getModels = _guardDisposedFunction(memoizedGetModels, () =>
+            _assertNotDisposed('services', domain.name)
+          )
 
           const serviceCruds = context.config['@node-in-layers/core'].modelCruds
             ? Object.keys(models).reduce((acc, name) => {
@@ -687,62 +823,67 @@ export const features = {
         commonContext.config
       )
 
-      if (
-        !commonContext.config[CoreNamespace.root].noModelLogWrap &&
-        layerContext[currentLayer]?.[domain.name]?.cruds
-      ) {
-        if (!isLayerIgnored(ignoreLayerFunctions, domain.name, currentLayer)) {
-          const crudsContainer = layerContext[currentLayer][domain.name].cruds
-          Object.entries(crudsContainer).forEach(([modelName, crudsObj]) => {
-            if (
-              !isModelCrudsIgnored(
+      const crudsContainer = layerContext[currentLayer]?.[domain.name]?.cruds
+      if (crudsContainer) {
+        const shouldLogWrapCruds =
+          !commonContext.config[CoreNamespace.root].noModelLogWrap &&
+          !isLayerIgnored(ignoreLayerFunctions, domain.name, currentLayer)
+        const assertCrudsNotDisposed = () =>
+          _assertNotDisposed(currentLayer, domain.name)
+
+        Object.entries(crudsContainer).forEach(([modelName, crudsObj]) => {
+          const shouldLogWrapModel =
+            shouldLogWrapCruds &&
+            !isModelCrudsIgnored(
+              ignoreLayerFunctions,
+              domain.name,
+              currentLayer,
+              modelName
+            )
+          Object.entries(crudsObj as object).forEach(([funcName, func]) => {
+            if (typeof func !== 'function') {
+              return
+            }
+            const shouldLogWrapFunc =
+              shouldLogWrapModel &&
+              funcName !== 'getModel' &&
+              !isModelCrudsFunctionIgnored(
                 ignoreLayerFunctions,
                 domain.name,
                 currentLayer,
-                modelName
+                modelName,
+                funcName
               )
-            ) {
-              Object.entries(crudsObj as object).forEach(([funcName, func]) => {
-                if (
-                  !isModelCrudsFunctionIgnored(
-                    ignoreLayerFunctions,
-                    domain.name,
-                    currentLayer,
-                    modelName,
-                    funcName
-                  ) &&
-                  typeof func === 'function' &&
-                  funcName !== 'getModel'
-                ) {
-                  const wireupLoggingOptions = getFunctionLoggingOptions(func)
-                  const newFunc = merge(
-                    layerLogger._logWrap(
-                      `cruds:${modelName}:${funcName}`,
-                      merge((log, ...args2) => {
-                        const [argsNoCrossLayer, crossLayer] =
-                          extractCrossLayerProps(args2)
-                        // @ts-ignore
-                        return func(
-                          ...argsNoCrossLayer,
-                          createCrossLayerProps(
-                            log,
-                            crossLayer,
-                            crossLayerMergeOpts
-                          )
+            const baseFunc = shouldLogWrapFunc
+              ? merge(
+                  layerLogger._logWrap(
+                    `cruds:${modelName}:${funcName}`,
+                    merge((log, ...args2) => {
+                      const [argsNoCrossLayer, crossLayer] =
+                        extractCrossLayerProps(args2)
+                      // @ts-ignore
+                      return func(
+                        ...argsNoCrossLayer,
+                        createCrossLayerProps(
+                          log,
+                          crossLayer,
+                          crossLayerMergeOpts
                         )
-                      }, func),
-                      { model: modelName },
-                      wireupLoggingOptions
-                    ),
-                    func
-                  )
-                  // eslint-disable-next-line functional/immutable-data
-                  crudsContainer[modelName][funcName] = newFunc
-                }
-              })
-            }
+                      )
+                    }, func),
+                    { model: modelName },
+                    getFunctionLoggingOptions(func)
+                  ),
+                  func
+                )
+              : func
+            // eslint-disable-next-line functional/immutable-data
+            crudsContainer[modelName][funcName] = _guardDisposedFunction(
+              baseFunc,
+              assertCrudsNotDisposed
+            )
           })
-        }
+        })
       }
 
       const wrappedContext = _buildWrappedContextForLoad(
@@ -760,11 +901,18 @@ export const features = {
         wrappedContext
       )
       // We need to wrap all the layer functions so that they automatically pass trace information
-      const theLayer = isPromise<GenericLayer>(layer) ? await layer : layer
+      const rawLayer = isPromise<GenericLayer>(layer) ? await layer : layer
 
-      if (!theLayer) {
+      if (!rawLayer) {
         return {}
       }
+
+      const theLayer = _extractAndRegisterDispose(
+        domain.name,
+        currentLayer,
+        rawLayer,
+        layerLogger
+      )
 
       const layerWithInjectedMembers = _withContextInjectedLayerMembers(
         domain.name,
@@ -786,7 +934,9 @@ export const features = {
       )
 
       const finalLayer = shouldIgnore
-        ? layerWithInjectedMembers
+        ? _guardLayerFunctions(layerWithInjectedMembers, () =>
+            _assertNotDisposed(currentLayer, domain.name)
+          )
         : _wrapLoadedLayerFunctions(
             domain.name,
             currentLayer,
@@ -869,10 +1019,16 @@ export const features = {
             return previousSubLayers
           }
 
-          const theLayer =
+          const rawLayer =
             (isPromise(loadedLayer)
               ? ((await loadedLayer) as GenericLayer | undefined)
               : loadedLayer) || {}
+          const theLayer = _extractAndRegisterDispose(
+            domain.name,
+            layer,
+            rawLayer,
+            layerLogger
+          )
           assertNoContextProperty(domain.name, layer, theLayer)
 
           // Are we going to ignore any log wrapping for this domain's whole layer??
@@ -883,7 +1039,9 @@ export const features = {
           )
 
           const finalLayer = shouldIgnore
-            ? theLayer
+            ? _guardLayerFunctions(theLayer, () =>
+                _assertNotDisposed(layer, domain.name)
+              )
             : _wrapLoadedLayerFunctions(
                 domain.name,
                 layer,
@@ -981,8 +1139,110 @@ export const features = {
         Promise.resolve(startingContext) as Promise<FeaturesContext>
       ) as Promise<FeaturesContext>
     }
+    const dispose = (): Promise<void> => {
+      const currentState = lifecycleState.get().instance()
+      if (currentState === SystemLifecycleState.Disposed) {
+        return Promise.resolve()
+      }
+      if (currentState === SystemLifecycleState.Disposing) {
+        return disposePromiseState.get().instance() || Promise.resolve()
+      }
+
+      lifecycleState.set(SystemLifecycleState.Disposing)
+
+      const disposeConfig = context.config[CoreNamespace.root].logging.dispose
+      const disposeLogLevel =
+        disposeConfig?.logLevel ?? DEFAULT_DISPOSE_LOG_LEVEL
+      const disposeErrorLogLevel =
+        disposeConfig?.errorLogLevel ?? DEFAULT_DISPOSE_ERROR_LOG_LEVEL
+
+      const systemDisposeLogger = context.rootLogger
+        .getLogger(context)
+        .getDomainLogger(CoreNamespace.root)
+        .getLayerLogger('dispose')
+
+      const reversedLayers = [...orderedLayers].reverse()
+      const allDomains = getCoreDomains(context.config[CoreNamespace.root])
+
+      const promise = Promise.resolve()
+        .then(async () => {
+          await _logAtLevel(
+            systemDisposeLogger,
+            disposeLogLevel,
+            'Disposing system'
+          )
+
+          await reversedLayers.reduce<Promise<void>>(
+            async (layerAccP, layerName) => {
+              await layerAccP
+              const layerStack = disposeStacks[layerName]
+              if (layerStack && !layerStack.isEmpty()) {
+                await Array.from({ length: layerStack.length() }).reduce<
+                  Promise<void>
+                >(async entryAccP => {
+                  await entryAccP
+                  const entry = layerStack.pop()
+                  if (!entry) {
+                    return
+                  }
+                  const disposeLogger =
+                    entry.layerLogger.getInnerLogger('dispose')
+                  await _logAtLevel(
+                    disposeLogger,
+                    disposeLogLevel,
+                    `Disposing ${entry.domainName}:${entry.layerName}`,
+                    { domain: entry.domainName, layer: entry.layerName }
+                  )
+                  await Promise.resolve()
+                    .then(() => entry.disposeFn())
+                    .then(async () => {
+                      await _logAtLevel(
+                        disposeLogger,
+                        disposeLogLevel,
+                        `Disposed ${entry.domainName}:${entry.layerName}`,
+                        { domain: entry.domainName, layer: entry.layerName }
+                      )
+                    })
+                    .catch(async error => {
+                      const errorObject = createErrorObject(
+                        DISPOSE_ERROR_CODE,
+                        `Failed to dispose ${entry.domainName}:${entry.layerName}`,
+                        error
+                      )
+                      await _logAtLevel(
+                        disposeLogger,
+                        disposeErrorLogLevel,
+                        `Failed to dispose ${entry.domainName}:${entry.layerName}`,
+                        errorObject
+                      )
+                    })
+                  _markTargetDisposed(entry.layerName, entry.domainName)
+                }, Promise.resolve())
+              }
+              allDomains.forEach(domain => {
+                _markTargetDisposed(layerName, domain.name)
+              })
+            },
+            Promise.resolve()
+          )
+
+          await _logAtLevel(
+            systemDisposeLogger,
+            disposeLogLevel,
+            'Disposed system'
+          )
+        })
+        .finally(() => {
+          lifecycleState.set(SystemLifecycleState.Disposed)
+        })
+
+      disposePromiseState.set(promise)
+      return promise
+    }
+
     return {
       loadLayers,
+      dispose,
     }
   },
 }

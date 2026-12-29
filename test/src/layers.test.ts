@@ -18,6 +18,7 @@ import {
   CoreNamespace,
   LogFormat,
   LogLevelNames,
+  state,
 } from '../../src'
 import z from 'zod'
 
@@ -2188,6 +2189,749 @@ describe('/src/layers.ts', () => {
             messages.filter(m => m.function === 'regularServiceFn').length,
             2
           )
+        })
+      })
+
+      describe('#dispose()', () => {
+        it('should dispose layers in inverse order: reverse layers outer (composite right-to-left) and reverse domains inner', async () => {
+          const order: string[] = []
+          const makeDomain = (name: string) => ({
+            name,
+            services: {
+              create: () => ({
+                ping: () => `${name}:services`,
+                dispose: async () => {
+                  order.push(`${name}:services`)
+                },
+              }),
+            },
+            features: {
+              create: () => ({
+                run: () => `${name}:features`,
+                dispose: async () => {
+                  order.push(`${name}:features`)
+                },
+              }),
+            },
+            entries: {
+              create: () => ({
+                start: () => `${name}:entries`,
+                dispose: async () => {
+                  order.push(`${name}:entries`)
+                },
+              }),
+            },
+            express: {
+              create: () => ({
+                listen: () => `${name}:express`,
+                dispose: async () => {
+                  order.push(`${name}:express`)
+                },
+              }),
+            },
+          })
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                makeDomain('domain1') as any,
+                makeDomain('domain2') as any,
+              ],
+              layerOrder: ['services', 'features', ['entries', 'express']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          await instance.loadLayers()
+          await instance.dispose()
+
+          const expected = [
+            'domain2:express',
+            'domain1:express',
+            'domain2:entries',
+            'domain1:entries',
+            'domain2:features',
+            'domain1:features',
+            'domain2:services',
+            'domain1:services',
+          ]
+          assert.deepEqual(order, expected)
+        })
+
+        it('should await async dispose functions sequentially and support sync dispose functions', async () => {
+          const events: string[] = []
+          const delay = (ms: number) =>
+            new Promise(resolve => setTimeout(resolve, ms))
+
+          const domain1 = {
+            name: 'domain1',
+            services: {
+              create: () => ({
+                dispose: () => {
+                  events.push('domain1:services:sync')
+                },
+              }),
+            },
+            features: {
+              create: () => ({
+                dispose: async () => {
+                  events.push('domain1:features:start')
+                  await delay(20)
+                  events.push('domain1:features:end')
+                },
+              }),
+            },
+          }
+
+          const domain2 = {
+            name: 'domain2',
+            services: {
+              create: () => ({
+                // No dispose on this layer
+                ping: () => 'pong',
+              }),
+            },
+            features: {
+              create: () => ({
+                dispose: async () => {
+                  events.push('domain2:features:start')
+                  await delay(20)
+                  events.push('domain2:features:end')
+                },
+              }),
+            },
+          }
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [domain1 as any, domain2 as any],
+              layerOrder: ['services', 'features'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          await instance.loadLayers()
+          await instance.dispose()
+
+          const expected = [
+            'domain2:features:start',
+            'domain2:features:end',
+            'domain1:features:start',
+            'domain1:features:end',
+            'domain1:services:sync',
+          ]
+          assert.deepEqual(events, expected)
+        })
+
+        it('should catch both sync throws and async rejections during dispose, log ErrorObject, and continue disposing remaining layers', async () => {
+          const order: string[] = []
+
+          const domain1 = {
+            name: 'domain1',
+            services: {
+              create: () => ({
+                dispose: async () => {
+                  order.push('domain1:services')
+                },
+              }),
+            },
+            features: {
+              create: () => ({
+                dispose: () => {
+                  order.push('domain1:features:sync-throw')
+                  throw new Error('sync dispose boom')
+                },
+              }),
+            },
+          }
+
+          const domain2 = {
+            name: 'domain2',
+            services: {
+              create: () => ({
+                dispose: async () => {
+                  order.push('domain2:services:async-reject')
+                  return Promise.reject(new Error('async dispose boom'))
+                },
+              }),
+            },
+            features: {
+              create: () => ({
+                dispose: async () => {
+                  order.push('domain2:features')
+                },
+              }),
+            },
+          }
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [domain1 as any, domain2 as any],
+              layerOrder: ['services', 'features'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          await instance.loadLayers()
+          await instance.dispose()
+
+          const expectedOrder = [
+            'domain2:features',
+            'domain1:features:sync-throw',
+            'domain2:services:async-reject',
+            'domain1:services',
+          ]
+          assert.deepEqual(order, expectedOrder)
+
+          const messages = inputs._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          const errorLogs = messages.filter(
+            m =>
+              m.logLevel === LogLevelNames.error &&
+              m.error?.code === 'DISPOSE_ERROR'
+          )
+          assert.equal(errorLogs.length, 2)
+          assert.equal(
+            errorLogs[0].message,
+            'Failed to dispose domain1:features'
+          )
+          assert.equal(
+            errorLogs[1].message,
+            'Failed to dispose domain2:services'
+          )
+        })
+
+        it('should honor optional logging.dispose.logLevel and errorLogLevel config (including silent)', async () => {
+          const makeConfig = (disposeLogging: {
+            logLevel?: LogLevelNames
+            errorLogLevel?: LogLevelNames
+          }): Config => ({
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                {
+                  name: 'domain1',
+                  services: {
+                    create: () => ({
+                      dispose: async () => {
+                        throw new Error('configured level error')
+                      },
+                    }),
+                  },
+                  features: {
+                    create: () => ({
+                      dispose: async () => undefined,
+                    }),
+                  },
+                } as any,
+              ],
+              layerOrder: ['services', 'features'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+                dispose: disposeLogging,
+              },
+            },
+          })
+
+          // Custom info + warn levels
+          const inputs1 = _setup(
+            makeConfig({
+              logLevel: LogLevelNames.info,
+              errorLogLevel: LogLevelNames.warn,
+            })
+          )
+          const instance1 = features.create(inputs1 as any)
+          await instance1.loadLayers()
+          await instance1.dispose()
+
+          const messages1 = inputs1._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          assert.isTrue(
+            messages1.some(
+              m =>
+                m.message === 'Disposing system' &&
+                m.logLevel === LogLevelNames.info
+            )
+          )
+          assert.isTrue(
+            messages1.some(
+              m =>
+                m.message === 'Failed to dispose domain1:services' &&
+                m.logLevel === LogLevelNames.warn &&
+                m.error?.code === 'DISPOSE_ERROR'
+            )
+          )
+
+          // Silent suppresses all dispose logs
+          const inputs2 = _setup(
+            makeConfig({
+              logLevel: LogLevelNames.silent,
+              errorLogLevel: LogLevelNames.silent,
+            })
+          )
+          const instance2 = features.create(inputs2 as any)
+          await instance2.loadLayers()
+          await instance2.dispose()
+
+          const messages2 = inputs2._logging.mockLogMethod
+            .getCalls()
+            .map(c => c.args[0])
+          const disposeMessages2 = messages2.filter(
+            m =>
+              typeof m.message === 'string' &&
+              (m.message.includes('Dispos') || m.message.includes('dispose'))
+          )
+          assert.equal(disposeMessages2.length, 0)
+        })
+
+        it('should hide per-layer dispose and system dispose from all consuming layers and returned layer objects', async () => {
+          const captured: Record<string, any> = {}
+          const sharedObject = { token: 'keep-reference' }
+
+          const domain1 = {
+            name: 'domain1',
+            services: {
+              create: (ctx: any) => {
+                captured.domain1ServicesCtxHasDispose = 'dispose' in ctx
+                return {
+                  sharedObject,
+                  ping: () => 'pong',
+                  dispose: async () => undefined,
+                }
+              },
+            },
+            features: {
+              create: (ctx: any) => {
+                captured.domain1FeaturesCtxHasDispose = 'dispose' in ctx
+                captured.domain1FeaturesSeesServiceDispose =
+                  'dispose' in ctx.services.domain1
+                return {
+                  checkLateBound: () => ({
+                    svcHasDispose:
+                      'dispose' in (ctx.services.getServices('domain1') || {}),
+                    featHasDispose:
+                      'dispose' in (ctx.features.getFeatures('domain1') || {}),
+                  }),
+                  annotated: annotatedFunction(
+                    {
+                      functionName: 'annotated',
+                      domain: 'domain1',
+                      args: z.object({}),
+                      returns: z.object({ ok: z.boolean() }),
+                    },
+                    async () => ({ ok: true })
+                  ),
+                  dispose: async () => undefined,
+                }
+              },
+            },
+            express: {
+              create: (ctx: any) => {
+                captured.domain1ExpressCtxHasDispose = 'dispose' in ctx
+                captured.domain1ExpressSeesFeatureDispose =
+                  'dispose' in ctx.features.domain1
+                return {
+                  route: () => 'ok',
+                  dispose: async () => undefined,
+                }
+              },
+            },
+          }
+
+          const domain2 = {
+            name: 'domain2',
+            services: {
+              create: (ctx: any) => {
+                captured.domain2ServicesSeesDomain1Dispose =
+                  'dispose' in ctx.services.domain1
+                return {
+                  getShared: () => ctx.services.domain1.sharedObject,
+                }
+              },
+            },
+          }
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [domain1 as any, domain2 as any],
+              layerOrder: ['services', 'features', ['entries', 'express']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          assert.isFalse(captured.domain1ServicesCtxHasDispose)
+          assert.isFalse(captured.domain1FeaturesCtxHasDispose)
+          assert.isFalse(captured.domain1ExpressCtxHasDispose)
+          assert.isFalse(captured.domain1FeaturesSeesServiceDispose)
+          assert.isFalse(captured.domain1ExpressSeesFeatureDispose)
+          assert.isFalse(captured.domain2ServicesSeesDomain1Dispose)
+
+          assert.isFalse('dispose' in layers.services.domain1)
+          assert.isFalse('dispose' in layers.features.domain1)
+          assert.isFalse('dispose' in layers.express.domain1)
+          assert.isFalse('dispose' in layers)
+
+          const lateBound = layers.features.domain1.checkLateBound()
+          assert.deepEqual(lateBound, {
+            svcHasDispose: false,
+            featHasDispose: false,
+          })
+
+          // Preserve non-function object reference equality and annotated metadata
+          assert.strictEqual(layers.services.domain2.getShared(), sharedObject)
+          assert.isOk(layers.features.domain1.annotated.schema)
+          assert.equal(
+            layers.features.domain1.annotated.functionName,
+            'annotated'
+          )
+          assert.equal(layers.features.domain1.annotated.domain, 'domain1')
+        })
+
+        it('should fail fast on any call after dispose, including log-ignored functions, model CRUDs, and getters', async () => {
+          const ItemModel = {
+            create: (props: any) =>
+              props.Model({
+                pluralName: 'Items',
+                namespace: 'shop',
+                properties: {
+                  id: PrimaryKeyUuidProperty(),
+                },
+              }),
+          }
+
+          const capturedGetModels = state<(() => any) | undefined>(undefined)
+          const shopDomain = {
+            name: 'shop',
+            models: { Items: ItemModel },
+            services: {
+              create: (ctx: any) => {
+                capturedGetModels.set(ctx.models.shop.getModels)
+                return {
+                  normalSvc: () => 'svc-ok',
+                  ignoredFnSvc: () => 'ignored-fn-ok',
+                }
+              },
+            },
+            features: {
+              create: () => ({
+                normalFeat: () => 'feat-ok',
+              }),
+            },
+            express: {
+              create: () => ({
+                ignoredLayerFn: () => 'ignored-layer-ok',
+              }),
+            },
+          }
+
+          const ignoredDomain = {
+            name: 'silentDomain',
+            services: {
+              create: () => ({
+                ignoredDomainFn: () => 'ignored-domain-ok',
+              }),
+            },
+          }
+
+          const customFactory = (model: any) => ({
+            getModel: () => (typeof model === 'function' ? model() : model),
+            create: async (data: any) => data,
+            retrieve: async (id: string) => ({ id }),
+            update: async () => ({}) as any,
+            delete: async () => undefined,
+            search: async () => ({ instances: [] }) as any,
+            bulkInsert: async () => undefined,
+            bulkDelete: async () => undefined,
+          })
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [shopDomain as any, ignoredDomain as any],
+              layerOrder: ['services', 'features', ['entries', 'express']],
+              modelCruds: true,
+              noModelLogWrap: true,
+              modelCrudsFactory: customFactory as any,
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+                ignoreLayerFunctions: {
+                  silentDomain: true,
+                  'shop.express': true,
+                  'shop.services.ignoredFnSvc': true,
+                },
+              },
+            },
+          }
+
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          // Everything works before dispose
+          assert.equal(layers.services.shop.normalSvc(), 'svc-ok')
+          assert.equal(layers.services.shop.ignoredFnSvc(), 'ignored-fn-ok')
+          assert.equal(layers.features.shop.normalFeat(), 'feat-ok')
+          assert.equal(layers.express.shop.ignoredLayerFn(), 'ignored-layer-ok')
+          assert.equal(
+            layers.services.silentDomain.ignoredDomainFn(),
+            'ignored-domain-ok'
+          )
+          assert.deepEqual(
+            await layers.services.shop.cruds.Items.retrieve('1'),
+            { id: '1' }
+          )
+          assert.isOk(layers.services.shop.cruds.Items.getModel())
+          assert.isOk(capturedGetModels.get().instance()?.())
+          assert.isOk(layers.services.getServices('shop'))
+          assert.isOk(layers.features.getFeatures('shop'))
+
+          await instance.dispose()
+
+          // Every single call must fail fast after dispose
+          const disposedPattern = /System has been disposed/
+          assert.throws(() => layers.services.shop.normalSvc(), disposedPattern)
+          assert.throws(
+            () => layers.services.shop.ignoredFnSvc(),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.features.shop.normalFeat(),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.express.shop.ignoredLayerFn(),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.services.silentDomain.ignoredDomainFn(),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.services.shop.cruds.Items.retrieve('1'),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.services.shop.cruds.Items.getModel(),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.features.shop.cruds.Items.retrieve('1'),
+            disposedPattern
+          )
+          assert.throws(
+            () => capturedGetModels.get().instance()?.(),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.services.getServices('shop'),
+            disposedPattern
+          )
+          assert.throws(
+            () => layers.features.getFeatures('shop'),
+            disposedPattern
+          )
+        })
+
+        it('should fail fast on log-wrapped model CRUD functions after dispose (noModelLogWrap: false)', async () => {
+          const ItemModel = {
+            create: (props: any) =>
+              props.Model({
+                pluralName: 'Items',
+                namespace: 'shop',
+                properties: {
+                  id: PrimaryKeyUuidProperty(),
+                },
+              }),
+          }
+          const customFactory = (model: any) => ({
+            getModel: () => (typeof model === 'function' ? model() : model),
+            create: async (data: any) => data,
+            retrieve: async (id: string) => ({ id }),
+            update: async () => ({}) as any,
+            delete: async () => undefined,
+            search: async () => ({ instances: [] }) as any,
+            bulkInsert: async () => undefined,
+            bulkDelete: async () => undefined,
+          })
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                {
+                  name: 'shop',
+                  models: { Items: ItemModel },
+                  services: { create: () => ({}) },
+                  features: { create: () => ({}) },
+                } as any,
+              ],
+              layerOrder: ['services', 'features'],
+              modelCruds: true,
+              noModelLogWrap: false,
+              modelCrudsFactory: customFactory as any,
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+
+          assert.deepEqual(
+            await layers.services.shop.cruds.Items.retrieve('2'),
+            { id: '2' }
+          )
+          await instance.dispose()
+          assert.throws(
+            () => layers.services.shop.cruds.Items.retrieve('2'),
+            /System has been disposed/
+          )
+          assert.throws(
+            () => layers.features.shop.cruds.Items.retrieve('2'),
+            /System has been disposed/
+          )
+        })
+
+        it('should allow higher-layer dispose to call lower-layer services during Disposing, while blocking already-disposed layers', async () => {
+          const events: string[] = []
+          const expressRef = state<any>(undefined)
+
+          const domain1 = {
+            name: 'domain1',
+            services: {
+              create: () => ({
+                flush: async () => {
+                  events.push('services:flushed')
+                },
+                dispose: async () => {
+                  events.push('services:disposed')
+                },
+              }),
+            },
+            features: {
+              create: (ctx: any) => ({
+                dispose: async () => {
+                  await ctx.services.domain1.flush()
+                  // Calling already-disposed express layer should fail fast
+                  assert.throws(
+                    () => expressRef.get().instance().ping(),
+                    /System has been disposed/
+                  )
+                  events.push('features:expressBlocked=true')
+                },
+              }),
+            },
+            express: {
+              create: () => ({
+                ping: () => 'pong',
+                dispose: async () => {
+                  events.push('express:disposed')
+                },
+              }),
+            },
+          }
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [domain1 as any],
+              layerOrder: ['services', 'features', ['entries', 'express']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          const layers: any = await instance.loadLayers()
+          expressRef.set(layers.express.domain1)
+
+          await instance.dispose()
+
+          assert.deepEqual(events, [
+            'express:disposed',
+            'services:flushed',
+            'features:expressBlocked=true',
+            'services:disposed',
+          ])
+        })
+
+        it('should be idempotent when dispose() is called concurrently or multiple times', async () => {
+          const disposeStub = sinon
+            .stub()
+            .callsFake(() => new Promise(resolve => setTimeout(resolve, 15)))
+
+          const config: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                {
+                  name: 'domain1',
+                  services: {
+                    create: () => ({
+                      dispose: disposeStub,
+                    }),
+                  },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.trace,
+              },
+            },
+          }
+
+          const inputs = _setup(config)
+          const instance = features.create(inputs as any)
+          await instance.loadLayers()
+
+          await Promise.all([instance.dispose(), instance.dispose()])
+          await instance.dispose()
+
+          assert.equal(disposeStub.callCount, 1)
         })
       })
     })

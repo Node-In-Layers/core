@@ -7,6 +7,7 @@ import {
   timeCacheAsync,
   maybe,
   state,
+  stack,
 } from '../../src/utils'
 
 describe('/src/utils.ts', () => {
@@ -32,6 +33,55 @@ describe('/src/utils.ts', () => {
       stateObj.set(1)
       assert.equal(stateObj.get().hasValue(), true)
       assert.equal(stateObj.get().instance(), 1)
+    })
+  })
+  describe('#stack()', () => {
+    it('should start empty when created with no initial items', () => {
+      const stackObj = stack<string>()
+      assert.equal(stackObj.length(), 0)
+      assert.equal(stackObj.isEmpty(), true)
+      assert.equal(stackObj.peek(), undefined)
+      assert.equal(stackObj.pop(), undefined)
+    })
+    it('should put and pop items in LIFO order', () => {
+      const stackObj = stack<string>()
+      stackObj.put('first')
+      stackObj.put('second')
+      stackObj.put('third')
+
+      assert.equal(stackObj.length(), 3)
+      assert.equal(stackObj.isEmpty(), false)
+      assert.equal(stackObj.peek(), 'third')
+      assert.equal(stackObj.length(), 3)
+
+      const actual = [
+        stackObj.pop(),
+        stackObj.pop(),
+        stackObj.pop(),
+        stackObj.pop(),
+      ]
+      const expected = ['third', 'second', 'first', undefined]
+      assert.deepEqual(actual, expected)
+      assert.equal(stackObj.length(), 0)
+      assert.equal(stackObj.isEmpty(), true)
+    })
+    it('should support initial items without sharing mutable references to the input array', () => {
+      const input = ['a', 'b']
+      const stackObj = stack<string>(input)
+      input.push('c')
+
+      assert.equal(stackObj.length(), 2)
+      assert.equal(stackObj.pop(), 'b')
+      assert.equal(stackObj.pop(), 'a')
+      assert.equal(stackObj.pop(), undefined)
+    })
+    it('should remove all items when clear() is called', () => {
+      const stackObj = stack<number>([1, 2, 3])
+      stackObj.clear()
+      assert.equal(stackObj.length(), 0)
+      assert.equal(stackObj.isEmpty(), true)
+      assert.equal(stackObj.peek(), undefined)
+      assert.equal(stackObj.pop(), undefined)
     })
   })
   describe('#timeCacheAsync()', { timeout: 5000 }, () => {

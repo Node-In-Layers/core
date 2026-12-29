@@ -1,3 +1,4 @@
+import flatten from 'lodash/flatten.js'
 import get from 'lodash/get.js'
 import merge from 'lodash/merge.js'
 import { ModelInstanceFetcher, PrimaryKeyType } from 'functional-models'
@@ -244,7 +245,7 @@ export const getLayersUnavailable = (
 ) => {
   const layerToChoices: Record<string, string[]> = allLayers.reduce(
     (acc, layer, index) => {
-      const antiLayers = allLayers.slice(index + 1)
+      const antiLayers = flatten(allLayers.slice(index + 1))
       if (Array.isArray(layer)) {
         const compositeAnti = layer.reduce((inner, compositeLayer, i) => {
           const nestedAntiLayers = layer.slice(i + 1)
@@ -256,7 +257,7 @@ export const getLayersUnavailable = (
       }
       const key = _getLayerKey(layer)
       return merge(acc, {
-        [key]: allLayers.slice(index + 1),
+        [key]: antiLayers,
       })
     },
     {}

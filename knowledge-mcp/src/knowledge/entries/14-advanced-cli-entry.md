@@ -41,24 +41,46 @@ const main = async () => {
   console.info(`Starting YouTube transcription process for job: ${args.jobId}`)
 
   // AI: Load the system, and cast it as a system object, which shows the types of the entire system.
-  const context = (await core.loadSystem<SystemConfig>({
+  const system = (await core.loadSystem<SystemConfig>({
     environment: args.environment,
   })) as unknown as System
 
-  try {
-    // AI: This runs a feature.
-    await context.features.pipelines.executeYoutubeTranscription(args.jobId)
-
-    console.info(
-      `YouTube transcription completed successfully for job: ${args.jobId}`
-    )
-  } catch (error) {
-    console.error('Error executing YouTube transcription:', error)
-    process.exit(1)
-  } finally {
-    // AI: Some databases will hold a connection open.
-    context.services['@node-in-layers/data'].cleanup()
+  // AI: Handle SIGINT / SIGTERM so interrupted processes dispose cleanly in inverse order.
+  const onShutdownSignal = (signal: NodeJS.Signals) => {
+    console.info(`Received ${signal}, disposing system...`)
+    system.dispose().finally(() => {
+      process.exit(0)
+    })
   }
+  process.once('SIGINT', onShutdownSignal)
+  process.once('SIGTERM', onShutdownSignal)
+
+  await Promise.resolve()
+    .then(async () => {
+      // AI: This runs a feature.
+      const result =
+        await system.features.pipelines.executeYoutubeTranscription(args.jobId)
+
+      if (core.isErrorObject(result)) {
+        console.error('YouTube transcription returned an error:', result)
+        process.exitCode = 1
+        return
+      }
+
+      console.info(
+        `YouTube transcription completed successfully for job: ${args.jobId}`
+      )
+    })
+    .catch(error => {
+      console.error('Error executing YouTube transcription:', error)
+      process.exitCode = 1
+    })
+    .finally(async () => {
+      process.off('SIGINT', onShutdownSignal)
+      process.off('SIGTERM', onShutdownSignal)
+      // AI: Always dispose the system in .finally() so layers tear down cleanly in inverse order.
+      await system.dispose()
+    })
 }
 
 if (esMain(import.meta)) {

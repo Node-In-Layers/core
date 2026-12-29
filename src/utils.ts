@@ -3,7 +3,7 @@ import { v4 } from 'uuid'
 import AsyncLock from 'async-lock'
 import { addSeconds } from 'date-fns/addSeconds'
 import { isBefore } from 'date-fns/isBefore'
-import type { Maybe, State, RequiresInitialization } from './types.js'
+import type { Maybe, State, Stack, RequiresInitialization } from './types.js'
 
 /**
  * Wraps a function so that the returned wrapper carries all properties of the original function.
@@ -181,5 +181,50 @@ export const state = <T>(initialValue?: T): State<T> => {
   return {
     get,
     set,
+  }
+}
+
+/**
+ * A LIFO stack backed by an encapsulated internal array.
+ * @param initialItems - Optional initial items (bottom to top; last item is popped first). NOTE: This will first copy every item in the array, which can be expensive for large arrays.
+ * @returns A Stack object.
+ */
+export const stack = <T>(initialItems?: readonly T[]): Stack<T> => {
+  const _items: T[] = initialItems ? [...initialItems] : []
+
+  const put = (value: T) => {
+    // eslint-disable-next-line functional/immutable-data
+    _items.push(value)
+  }
+
+  const pop = (): T | undefined => {
+    // eslint-disable-next-line functional/immutable-data
+    return _items.pop()
+  }
+
+  const peek = (): T | undefined => {
+    return _items.length > 0 ? _items[_items.length - 1] : undefined
+  }
+
+  const length = (): number => {
+    return _items.length
+  }
+
+  const isEmpty = (): boolean => {
+    return _items.length === 0
+  }
+
+  const clear = () => {
+    // eslint-disable-next-line functional/immutable-data
+    _items.length = 0
+  }
+
+  return {
+    put,
+    pop,
+    peek,
+    length,
+    isEmpty,
+    clear,
   }
 }

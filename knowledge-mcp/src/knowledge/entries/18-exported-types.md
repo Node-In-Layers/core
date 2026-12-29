@@ -49,6 +49,11 @@ export type IgnoreLayerFunctionsConfig = Readonly<
   >
 >
 
+export type DisposeLoggingConfig = Readonly<{
+  logLevel?: LogLevelNames
+  errorLogLevel?: LogLevelNames
+}>
+
 export type CoreConfig = Readonly<{
   logging: {
     logLevel: LogLevelNames
@@ -65,6 +70,7 @@ export type CoreConfig = Readonly<{
     ) => LogLevelNames
     ignoreLayerFunctions?: IgnoreLayerFunctionsConfig
     otel?: OtelConfig
+    dispose?: DisposeLoggingConfig
   }
   layerOrder: readonly LayerDescription[]
   domains?: readonly Domain[]
@@ -103,12 +109,27 @@ export type Domain = Readonly<{
 
 export type App = Domain
 
+export enum SystemLifecycleState {
+  Active = 'active',
+  Disposing = 'disposing',
+  Disposed = 'disposed',
+}
+
+export type DisposeFunction = () => MaybePromise<void>
+
+export type DisposableLayer<TLayer extends object = object> = TLayer &
+  Readonly<{
+    dispose?: DisposeFunction
+  }>
+
 export type DomainLayer<
   TConfig extends Config = Config,
   TContext extends object = object,
   TLayer extends object = object,
 > = Readonly<{
-  create: (context: LayerContext<TConfig, TContext>) => MaybePromise<TLayer>
+  create: (
+    context: LayerContext<TConfig, TContext>
+  ) => MaybePromise<DisposableLayer<TLayer>>
 }>
 
 export type AppLayer<
@@ -197,7 +218,17 @@ export type System<
 > = CommonContext<TConfig> & {
   services: TServices
   features: TFeatures
+  dispose: () => Promise<void>
 }
+
+export type Stack<T> = Readonly<{
+  put: (value: T) => void
+  pop: () => T | undefined
+  peek: () => T | undefined
+  length: () => number
+  isEmpty: () => boolean
+  clear: () => void
+}>
 
 // --- Logging ---
 export enum LogLevel {

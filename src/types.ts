@@ -1137,6 +1137,20 @@ export type IgnoreLayerFunctionsConfig = Readonly<
 >
 
 /**
+ * Logging configuration for the system dispose phase.
+ */
+export type DisposeLoggingConfig = Readonly<{
+  /**
+   * Log level for dispose lifecycle messages (start/complete). Defaults to `LogLevelNames.debug`.
+   */
+  logLevel?: LogLevelNames
+  /**
+   * Log level for dispose failure messages. Defaults to `LogLevelNames.error`.
+   */
+  errorLogLevel?: LogLevelNames
+}>
+
+/**
  * The core configurations
  * @interface
  */
@@ -1223,6 +1237,10 @@ export type CoreConfig = Readonly<{
      * OpenTelemetry configuration. When present, the otel domain can set up providers per signal (trace/logs/metrics). Enable per signal via .trace.enabled, .logs.enabled, .metrics.enabled.
      */
     otel?: OtelConfig
+    /**
+     * Optional logging configuration for the system dispose phase.
+     */
+    dispose?: DisposeLoggingConfig
   }
   /**
    * The layers to be loaded, in their order.
@@ -1327,6 +1345,29 @@ export type ConfigWith<TSlices extends readonly object[] = []> = Config &
   IntersectAll<TSlices>
 
 /**
+ * Lifecycle state of a loaded Node In Layers system.
+ */
+export enum SystemLifecycleState {
+  Active = 'active',
+  Disposing = 'disposing',
+  Disposed = 'disposed',
+}
+
+/**
+ * A cleanup function returned by a layer's `create()` factory.
+ * Invoked by the system loader during `system.dispose()` and never exposed to consuming layers.
+ */
+export type DisposeFunction = () => MaybePromise<void>
+
+/**
+ * A layer instance returned by `create()`, optionally including a `dispose` cleanup function.
+ */
+export type DisposableLayer<TLayer extends object = object> = TLayer &
+  Readonly<{
+    dispose?: DisposeFunction
+  }>
+
+/**
  * A generic layer within a domain
  * @interface
  */
@@ -1339,7 +1380,9 @@ export type DomainLayer<
    * Creates the layer.
    * @param context
    */
-  create: (context: LayerContext<TConfig, TContext>) => MaybePromise<TLayer>
+  create: (
+    context: LayerContext<TConfig, TContext>
+  ) => MaybePromise<DisposableLayer<TLayer>>
 }>
 
 /**
@@ -1510,6 +1553,11 @@ export type System<
    * All initialized features, keyed by namespace.
    */
   features: TFeatures
+  /**
+   * Disposes all loaded layers in inverse order (reverse layers outer, reverse domains inner).
+   * Once disposed, any subsequent call to system functions will throw.
+   */
+  dispose: () => Promise<void>
 }
 
 type Without<T, U> = { [P in Exclude<keyof T, keyof U>]?: never }
@@ -1730,4 +1778,34 @@ export type Maybe<T> = Readonly<{
 export type State<T> = Readonly<{
   get: () => Maybe<T>
   set: (value: T) => void
+}>
+
+/**
+ * A LIFO stack with a protected internal array.
+ */
+export type Stack<T> = Readonly<{
+  /**
+   * Pushes an item onto the top of the stack.
+   */
+  put: (value: T) => void
+  /**
+   * Removes and returns the top item of the stack, or `undefined` if empty.
+   */
+  pop: () => T | undefined
+  /**
+   * Returns the top item of the stack without removing it, or `undefined` if empty.
+   */
+  peek: () => T | undefined
+  /**
+   * Returns the current number of items in the stack.
+   */
+  length: () => number
+  /**
+   * Returns whether the stack has no items.
+   */
+  isEmpty: () => boolean
+  /**
+   * Removes all items from the stack.
+   */
+  clear: () => void
 }>

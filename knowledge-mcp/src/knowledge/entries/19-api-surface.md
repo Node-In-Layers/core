@@ -20,6 +20,7 @@ const loadSystem: <TConfig extends Config = Config>(args: {
 }) => Promise<{
   services: Record<string, any>
   features: Record<string, any>
+  dispose: () => Promise<void>
 }>
 
 // --- Error objects and annotated functions (libs.ts) ---
@@ -164,6 +165,7 @@ const requiresInitialization: <T>(
 ) => RequiresInitialization<T>
 const maybe: <T>(instance: T | undefined) => Maybe<T>
 const state: <T>(initialValue?: T) => State<T>
+const stack: <T>(initialItems?: readonly T[]) => Stack<T>
 
 // --- Models (models/libs.ts) ---
 const getPrimaryKeyDataType: <TConfig extends Config = Config>(

@@ -37,6 +37,7 @@ Node in Layers is made up of opt-in packages that create the "batteries included
   - [How To Implement Composite Layers](#how-to-implement-composite-layers)
 - [The Different Phases of Systems (The Times)](#the-different-phases-of-systems-the-times)
   - [The Phases in Detail](#the-phases-in-detail)
+- [Using a Node In Layers System](#using-a-node-in-layers-system)
 - [Configuration](#configuration)
   - [Creating a Domain Config](#creating-a-domain-config)
   - [Using a Domain Config](#using-a-domain-config)
@@ -328,6 +329,151 @@ The majority of the system's time is spent in the primary feature execution phas
 ### Request Phase (APIs Only)
 
 In APIs, when a client makes a request to the server, a new phase occurs. This occurs within the primary features execution phase. Information about this phase is made available in the [NIL Rest API Package](https://github.com/Node-In-Layers/nil-rest-api) and the [NIL MCP Package](https://github.com/Node-In-Layers/mcp-server) via the `requestId`.
+
+### Stop / Dispose Phase
+
+When a system finishes executing (or receives a shutdown signal), the top-level caller tears down all loaded layers by awaiting `system.dispose()`.
+
+#### Defining `dispose` on a Layer
+
+Any domain layer factory (`create(context)`) may optionally return a `dispose` method (`() => void | Promise<void>`) alongside its layer functions. Because `DomainLayer.create` returns `MaybePromise<DisposableLayer<TLayer>>`, you do not need to expose `dispose` on your public consumer layer interface (`MyServices`, `MyFeatures`, etc.):
+
+```typescript
+// /src/myDomain/services.ts
+import { DisposableLayer, ServicesContext } from '@node-in-layers/core'
+import { MyServices, MyConfig } from './types.js'
+
+const create = (
+  context: ServicesContext<MyConfig>
+): DisposableLayer<MyServices> => {
+  const connection = createConnection(context.config)
+
+  const getData = async (id: string) => connection.fetch(id)
+
+  const dispose = async () => {
+    await connection.close()
+  }
+
+  return {
+    getData,
+    dispose,
+  }
+}
+
+export { create }
+```
+
+#### Inverse Teardown Order
+
+`system.dispose()` tears down layers sequentially in the **exact inverse order** in which they were loaded:
+
+- **Outer order — reverse layers** (composite layers are loaded left-to-right and disposed right-to-left). For example, with `layerOrder: ['services', 'features', ['entries', 'express']]`, disposal runs `express` -> `entries` -> `features` -> `services`.
+- **Inner order — reverse domains** (LIFO). Within each layer, the last domain loaded is disposed first and the first domain loaded is disposed last.
+- Layers and domains that do not define `dispose` are cleanly skipped.
+- Higher layers' `dispose()` functions may safely call lower-layer services that have not yet been disposed (for example, flushing state during `features` teardown before `services` closes database connections).
+
+#### Strict Isolation
+
+- `system.dispose()` is attached **only** to the top-level object returned by `loadSystem()`. It is never placed on any layer's `context`.
+- Each layer's `dispose` function is captured internally into a private LIFO stack during `loadSystem()` and stripped before the layer is merged into any context or returned on `system[layer][domain]`. No domain or layer can ever see or invoke another layer's `dispose`.
+
+#### Error Handling & Logging Configuration
+
+- `system.dispose()` is idempotent — calling it multiple times or concurrently resolves once teardown completes and executes each layer's `dispose()` at most once.
+- Both synchronous throws and asynchronous rejections inside a layer's `dispose()` are caught, converted to an `ErrorObject` (`DISPOSE_ERROR`), logged, and teardown continues for all remaining layers.
+- Dispose log levels are configurable under `config['@node-in-layers/core'].logging.dispose`:
+
+```typescript
+const config = {
+  environment: 'production',
+  systemName: 'my-system',
+  '@node-in-layers/core': {
+    // ...
+    logging: {
+      logLevel: LogLevelNames.info,
+      logFormat: LogFormat.json,
+      dispose: {
+        logLevel: LogLevelNames.debug, // default: debug (set to LogLevelNames.silent to disable)
+        errorLogLevel: LogLevelNames.error, // default: error (set to LogLevelNames.silent to disable)
+      },
+    },
+  },
+}
+```
+
+#### Fail-Fast After Disposal
+
+Once a layer/domain has been disposed (and once `system.dispose()` completes), every function on the disposed system — including log-wrapped functions, `ignoreLayerFunctions`-ignored functions, model CRUD functions, `getModels`, `getServices`, and `getFeatures` — fails fast by throwing `Error('System has been disposed. Load a new system with loadSystem().')`. A disposed system cannot be reused; call `loadSystem()` again to create a new system.
+
+# Using a Node In Layers System
+
+The standard way to run a Node In Layers system from a CLI script or entrypoint is to parse CLI arguments, call `loadSystem()`, invoke your primary feature, handle `ErrorObject` results and unexpected exceptions, and always tear down the system with `await system.dispose()` inside `.finally(...)`.
+
+Below is a representative `./bin/call-a-feature.mts` script:
+
+```typescript
+#!/usr/bin/env tsx
+import esMain from 'es-main'
+import { ArgumentParser } from 'argparse'
+import { isErrorObject, loadSystem } from '@node-in-layers/core'
+import { System, SystemConfig } from '../src/types.js'
+
+const parseArguments = () => {
+  const parser = new ArgumentParser({
+    description: 'Run a Node In Layers feature for a given environment.',
+  })
+  parser.add_argument('environment', {
+    help: 'The environment configuration to load (e.g. local, staging, prod).',
+  })
+  return parser.parse_args()
+}
+
+const main = async () => {
+  const args = parseArguments()
+  const system = (await loadSystem<SystemConfig>({
+    environment: args.environment,
+  })) as unknown as System
+
+  const onShutdownSignal = (signal: NodeJS.Signals) => {
+    console.info(`Received ${signal}, disposing system...`)
+    system.dispose().finally(() => {
+      process.exit(0)
+    })
+  }
+  process.once('SIGINT', onShutdownSignal)
+  process.once('SIGTERM', onShutdownSignal)
+
+  await Promise.resolve()
+    .then(async () => {
+      const result = await system.features.myDomain.myFeature({
+        // feature input props
+      })
+
+      if (isErrorObject(result)) {
+        console.info(JSON.stringify(result, null, 2))
+        process.exitCode = 1
+        return
+      }
+
+      console.info(JSON.stringify(result, null, 2))
+    })
+    .catch(error => {
+      console.error('Unhandled error executing feature:', error)
+      process.exitCode = 2
+    })
+    .finally(async () => {
+      process.off('SIGINT', onShutdownSignal)
+      process.off('SIGTERM', onShutdownSignal)
+      await system.dispose()
+    })
+}
+
+if (esMain(import.meta)) {
+  main()
+}
+```
+
+> **Note:** Setting `process.exitCode = 1` instead of calling `process.exit(1)` inside `.then()` or `.catch()` guarantees that `.finally()` finishes executing `await system.dispose()` so database pools, sockets, and other resources close cleanly before the process exits. Registering `SIGINT` and `SIGTERM` handlers that call `system.dispose()` ensures interrupted or long-running processes (such as servers or CLI commands stopped with Ctrl+C) tear down all layers cleanly in inverse order without duplicating per-domain cleanup calls—and because `system.dispose()` is idempotent, concurrent calls from a signal handler and `.finally()` safely share the same teardown.
 
 # Configuration
 
