@@ -143,9 +143,8 @@ export type LayerDescription = string | readonly string[]
 export type MaybePromise<T> = Promise<T> | T
 
 export type XOR<T, U> = T | U extends object
-  ?
-      | ({ [P in Exclude<keyof T, keyof U>]?: never } & U)
-      | ({ [P in Exclude<keyof U, keyof T>]?: never } & T)
+  ? | ({ [P in Exclude<keyof T, keyof U>]?: never } & U)
+    | ({ [P in Exclude<keyof U, keyof T>]?: never } & T)
   : T | U
 
 export type LayerContext<
@@ -419,8 +418,7 @@ export type LogArgsInclude<
 > = readonly string[] | ((...args: TArgs) => unknown)
 
 export type LogResponseInclude<TResult = unknown> =
-  | readonly string[]
-  | ((result: TResult) => unknown)
+  readonly string[] | ((result: TResult) => unknown)
 
 export type FunctionLoggingOptions<
   TArgs extends readonly unknown[] = readonly unknown[],

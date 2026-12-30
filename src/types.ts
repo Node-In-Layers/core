@@ -402,8 +402,7 @@ export type LogArgsInclude<
  * Either dot-path strings or a typed selector returning only safe fields to log.
  */
 export type LogResponseInclude<TResult = unknown> =
-  | readonly string[]
-  | ((response: Awaited<TResult>) => unknown)
+  readonly string[] | ((response: Awaited<TResult>) => unknown)
 
 /**
  * Authoritative wireup-time logging policy declared on a layer function via

@@ -214,8 +214,7 @@ export const createOtelLogMethod = <
 >(): LogMethod<TConfig> => {
   return (context: CommonContext<TConfig>) => {
     const otel = get(context, `services.${CoreNamespace.otel}`) as
-      | OtelServicesForLogging
-      | undefined
+      OtelServicesForLogging | undefined
     if (!otel?.logs?.emit) {
       return () => undefined
     }

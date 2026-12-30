@@ -85,9 +85,7 @@ export const create = (context: ServicesContext<Config>) => {
 
   const logLargePayloadExample = async () => {
     const log = context.log.getInnerLogger('logLargePayloadExample')
-    const bigPayload = {
-      /* huge object here */
-    }
+    const bigPayload = {/* huge object here */}
 
     // This will be truncated according to maxLogSizeInCharacters
     await log.info('Large payload (truncated)', { bigPayload })

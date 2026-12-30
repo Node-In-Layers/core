@@ -12,8 +12,7 @@ export const create = <TConfig extends Config>(
   context: FeaturesContext<TConfig, GlobalServicesLayer>
 ): GlobalsFeatures<TConfig> => {
   const ourServices = get(context.services, CoreNamespace.globals) as
-    | GlobalsServices<TConfig>
-    | undefined
+    GlobalsServices<TConfig> | undefined
   if (!ourServices) {
     throw new Error(`Services for ${CoreNamespace.globals} not found`)
   }

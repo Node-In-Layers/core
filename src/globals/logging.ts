@@ -186,8 +186,7 @@ const runLayerFunctionWrapBlock = <T, TConfig extends Config = Config>(
     }
   }
   const otel = get(context, `services.${CoreNamespace.otel}`) as
-    | OtelServices
-    | undefined
+    OtelServices | undefined
   if (otel?.runWithTraceAndMetrics) {
     return otel.runWithTraceAndMetrics(
       {
@@ -294,8 +293,7 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
       : templateCore
     const wrapCrossLayer = options?.crossLayerProps || templateCrossLayer
     const hopOverrides = get(wrapCrossLayer, 'logging.overrides') as
-      | CrossLayerLoggingOverrides
-      | undefined
+      CrossLayerLoggingOverrides | undefined
     const wrapPolicy = resolveEffectiveWrapLogging(
       options?.logging,
       hopOverrides
@@ -612,8 +610,7 @@ const _layerLogger = <TConfig extends Config = Config>(
         ? beforeFuncLogger.applyData(additionalData)
         : beforeFuncLogger
       const hopOverrides = get(crossLayer, 'logging.overrides') as
-        | CrossLayerLoggingOverrides
-        | undefined
+        CrossLayerLoggingOverrides | undefined
       const wrapPolicy = resolveEffectiveWrapLogging(wireupPolicy, hopOverrides)
       const logLevel = logLevelGetter(layerName, functionName)
       return runLayerFunctionWrapBlock(context, {

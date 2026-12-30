@@ -51,8 +51,8 @@ export const isCrossLayerLoggingProps = (
 ): maybe is CrossLayerProps => {
   return Boolean(
     get(maybe, 'logging.ids') ||
-      get(maybe, 'logging.overrides') ||
-      get(maybe, 'logging.otel')
+    get(maybe, 'logging.overrides') ||
+    get(maybe, 'logging.otel')
   )
 }
 

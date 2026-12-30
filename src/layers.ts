@@ -949,8 +949,7 @@ export const features = {
         },
       }
       const modelsForDomain = get(layerContext, `models.${domain.name}`) as
-        | Record<string, any>
-        | undefined
+        Record<string, any> | undefined
       return currentLayer === 'services' && modelsForDomain
         ? mergeLayerRecords(layerResult, {
             models: {
