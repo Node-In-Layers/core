@@ -40,9 +40,6 @@ export const combineLoggingProps = (
     },
     crossLayerProps || {}
   ).logging
-  if (!merged?.overrides) {
-    return merged
-  }
   return omit(merged, 'overrides')
 }
 
@@ -159,54 +156,49 @@ export const capForLogging = (
     return build([], 0)
   }
 
-  if (typeof subject === 'object' && subject !== null) {
-    const keys = Object.keys(subject)
-    const build = (obj, idx) => {
+  const keys = Object.keys(subject)
+  const build = (obj, idx) => {
+    /* c8 ignore next line */
+    if (idx >= keys.length) {
       /* c8 ignore next line */
-      if (idx >= keys.length) {
-        /* c8 ignore next line */
-        return obj
-        /* c8 ignore next line */
-      }
-      const key = keys[idx]
-      const rawVal = subject[key]
-      const cappedVal =
-        rawVal !== null && typeof rawVal === 'object'
-          ? capForLogging(rawVal, maxSize, depth + 1)
-          : rawVal
-      const nextObj = merge({}, obj, { [key]: cappedVal })
-      const truncated = merge({}, obj, {
+      return obj
+      /* c8 ignore next line */
+    }
+    const key = keys[idx]
+    const rawVal = subject[key]
+    const cappedVal =
+      rawVal !== null && typeof rawVal === 'object'
+        ? capForLogging(rawVal, maxSize, depth + 1)
+        : rawVal
+    const nextObj = merge({}, obj, { [key]: cappedVal })
+    const truncated = merge({}, obj, {
+      '[truncated]': `original keys: ${keys.length}`,
+    })
+    if (safeStringify(truncated).length > maxSize) {
+      const shrunk = capForLogging(
+        obj,
+        Math.max(
+          CAP_SHRINK_BUDGET_MIN,
+          Math.min(Math.floor(maxSize * CAP_SHRINK_BUDGET_RATIO), maxSize - 1)
+        ),
+        depth + 1
+      )
+      const base =
+        typeof shrunk === 'object' && shrunk !== null && !Array.isArray(shrunk)
+          ? shrunk
+          : { _value: shrunk }
+      const withNote = merge(base, {
         '[truncated]': `original keys: ${keys.length}`,
       })
-      if (safeStringify(truncated).length > maxSize) {
-        const shrunk = capForLogging(
-          obj,
-          Math.max(
-            CAP_SHRINK_BUDGET_MIN,
-            Math.min(Math.floor(maxSize * CAP_SHRINK_BUDGET_RATIO), maxSize - 1)
-          ),
-          depth + 1
-        )
-        const base =
-          typeof shrunk === 'object' &&
-          shrunk !== null &&
-          !Array.isArray(shrunk)
-            ? shrunk
-            : { _value: shrunk }
-        const withNote = merge(base, {
-          '[truncated]': `original keys: ${keys.length}`,
-        })
-        if (safeStringify(withNote).length <= maxSize) {
-          return withNote
-        }
-        return {
-          '[truncated]': `original keys: ${keys.length}`,
-          retainedKeys: Object.keys(obj),
-        }
+      if (safeStringify(withNote).length <= maxSize) {
+        return withNote
       }
-      return build(nextObj, idx + 1)
+      return {
+        '[truncated]': `original keys: ${keys.length}`,
+        retainedKeys: Object.keys(obj),
+      }
     }
-    return build({}, 0)
+    return build(nextObj, idx + 1)
   }
-  return '[MaxSize]'
+  return build({}, 0)
 }

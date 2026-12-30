@@ -151,6 +151,7 @@ export const create = (context: ServicesContext<Config>): OtelServices => {
     if (!otelConfig) {
       return Promise.resolve(undefined)
     }
+    /* c8 ignore next -- tsx transformDynamicImport injects an unreachable CJS interop branch */
     const api = await import('@opentelemetry/api').then(m => {
       return m as unknown as CachedOtelApi
     })
@@ -191,14 +192,13 @@ export const create = (context: ServicesContext<Config>): OtelServices => {
       return runFn(createNoopSpan() as unknown as SpanWrappable)
     }
     const tracer = cached.api.trace.getTracer(_getServiceName(), _getVersion())
-    const startMs = typeof Date.now === 'function' ? Date.now() : 0
+    const startMs = Date.now()
     const spanOptions = { attributes, kind }
 
     const _runInsideSpan = (rawSpan: SpanWrappable): T | Promise<T> => {
       const _finish = (error?: unknown) => {
         _endSpanWithStatus(rawSpan, error)
-        const durationMs =
-          (typeof Date.now === 'function' ? Date.now() : 0) - startMs
+        const durationMs = Date.now() - startMs
         onComplete(durationMs, error !== undefined)
       }
 

@@ -15,7 +15,7 @@
     "prettier:check": "prettier -c .",
     "tsc": "tsc",
     "test": "mocha -r tsx ./test/src/*.test.ts ./test/src/**/*.test.ts ./test/src/**/**/*.test.ts",
-    "test:coverage": "nyc --all --reporter cobertura --reporter text --reporter lcov --reporter html npm run test",
+    "test:coverage": "c8 --all --reporter cobertura --reporter text --reporter lcov --reporter html npm run test",
     "test:features": "NODE_OPTIONS='--import tsx' ./node_modules/.bin/cucumber-js",
     "test:features:collector": "bash ./bin/features.sh"
   },

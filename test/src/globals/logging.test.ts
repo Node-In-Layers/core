@@ -1856,4 +1856,250 @@ describe('/src/globals/logging.ts', () => {
       })
     })
   })
+
+  describe('trace formatting, otel format, error handling, and FunctionLogger helpers', () => {
+    it('should map trace log level to console.debug in consoleLogSimple, consoleLogFull, and consoleLogJson', async () => {
+      const debugStub = sinon.stub(console, 'debug')
+      const logMessage: LogMessage = {
+        id: '123',
+        datetime: new Date('2025-01-01T00:00:00Z'),
+        logLevel: LogLevelNames.trace,
+        message: 'Trace message',
+        logger: 'test:fn',
+        environment: 'test',
+        systemName: 'test-system',
+      }
+      await Promise.resolve()
+        .then(() => {
+          consoleLogSimple(logMessage)
+          consoleLogFull(logMessage)
+          consoleLogJson(logMessage)
+        })
+        .finally(() => {
+          debugStub.restore()
+        })
+      const actual = debugStub.callCount
+      const expected = 3
+      assert.equal(actual, expected)
+    })
+
+    it('should support LogFormat.otel in standardLogger', () => {
+      const context = {
+        config: {
+          systemName: 'test-system',
+          [CoreNamespace.root]: {
+            logging: {
+              logFormat: LogFormat.otel,
+              logLevel: LogLevelNames.info,
+            },
+          },
+        },
+        constants: { runtimeId: 'runtime-id', environment: 'test' },
+      } as CommonContext
+      const log = standardLogger().getLogger(context)
+      assert.doesNotThrow(() => log.info('otel info message'))
+    })
+
+    it('should convert raw Error instances passed to logger into ErrorObject', () => {
+      const { context, logger, mockLogMethod } = _getMockLogger()
+      const log = logger.getLogger(context)
+      log.error('Failure', new Error('raw failure') as any)
+      const actual = mockLogMethod.firstCall.args[0].error
+      assert.equal(actual.code, 'INTERNAL_ERROR')
+      assert.equal(actual.message, 'Unknown error')
+    })
+
+    it('should skip capping error payload when ignoreSizeLimit is true', () => {
+      const { context, logger, mockLogMethod } = _getMockLogger({
+        config: {
+          [CoreNamespace.root]: {
+            logging: {
+              logLevel: LogLevelNames.trace,
+              maxLogSizeInCharacters: 50,
+            },
+          },
+        },
+      })
+      const log = logger.getLogger(context)
+      const bigDetails = 'x'.repeat(200)
+      const errorObj = createErrorObject('ERR', 'Oversized', {
+        details: bigDetails,
+      })
+      log.error('Failure', errorObj, { ignoreSizeLimit: true })
+      const actual = mockLogMethod.firstCall.args[0].error
+      assert.deepEqual(actual, errorObj.error)
+    })
+
+    it('should catch log method factory errors and handle non-Error, stackless Error, and broken stderr in sink failure reporting', async () => {
+      const { context } = _getMockLogger()
+      const stacklessError = Object.assign(new Error('no stack'), { stack: '' })
+      const stderrStub = sinon.stub(process.stderr, 'write')
+      await Promise.resolve()
+        .then(() => {
+          const factoryErrorLogger = compositeLogger([
+            () => {
+              throw stacklessError
+            },
+          ]).getLogger(context)
+          factoryErrorLogger.info('triggers outer catch with stackless Error')
+
+          const nonErrorSinkLogger = compositeLogger([
+            () => () => {
+              throw 'string-sink-failure'
+            },
+          ]).getLogger(context)
+          nonErrorSinkLogger.info('triggers non-Error sink failure')
+
+          stderrStub.throws(new Error('stderr unavailable'))
+          nonErrorSinkLogger.info('triggers catch inside _logSinkFailure')
+        })
+        .finally(() => {
+          stderrStub.restore()
+        })
+      assert.equal(stderrStub.callCount, 3)
+      assert.include(String(stderrStub.firstCall.args[0]), 'no stack')
+      assert.include(
+        String(stderrStub.secondCall.args[0]),
+        'string-sink-failure'
+      )
+    })
+
+    it('should support FunctionLogger.wrap() delegating to wrapStep with args', () => {
+      const { context, logger, mockLogMethod } = _getMockLogger()
+      const funcLogger = logger
+        .getLogger(context)
+        .getDomainLogger('app')
+        .getLayerLogger('features')
+        .getInnerLogger('parentFn')
+      const actual = funcLogger.wrap(() => 'wrapped-result', {
+        args: ['arg-a'],
+      })
+      const expected = 'wrapped-result'
+      assert.equal(actual, expected)
+      const executing = mockLogMethod
+        .getCalls()
+        .map(c => c.args[0])
+        .find(m => m.message === 'Executing features function')
+      assert.deepEqual(executing.args, ['arg-a'])
+    })
+
+    it('should support named FunctionLogger.wrapStep() with args, logging, and both, plus anonymous wrapStep with crossLayerProps', () => {
+      const { context, logger, mockLogMethod } = _getMockLogger()
+      const funcLogger = logger
+        .getLogger(context)
+        .getDomainLogger('app')
+        .getLayerLogger('features')
+        .getInnerLogger('parentFn')
+
+      const res0 = funcLogger.wrapStep('stepPlain', () => 'r0')
+      const res1 = funcLogger.wrapStep('stepArgsOnly', () => 'r1', {
+        args: ['a1'],
+      })
+      const res2 = funcLogger.wrapStep('stepLoggingOnly', () => 'r2', {
+        logging: { omitResponse: true },
+      })
+      const res3 = funcLogger.wrapStep('stepBoth', () => 'r3', {
+        args: ['a3'],
+        logging: { omitArgs: true },
+      })
+      const res4 = funcLogger.wrapStep(() => 'r4', {
+        crossLayerProps: { logging: { ids: [{ reqId: 'req-9' }] } },
+      })
+
+      assert.deepEqual(
+        [res0, res1, res2, res3, res4],
+        ['r0', 'r1', 'r2', 'r3', 'r4']
+      )
+      const messages = mockLogMethod.getCalls().map(c => c.args[0])
+      const stepArgsExec = messages.find(
+        m =>
+          m.function === 'stepArgsOnly' &&
+          m.message === 'Executing features function'
+      )
+      assert.deepEqual(stepArgsExec.args, ['a1'])
+      const stepLoggingDone = messages.find(
+        m =>
+          m.function === 'stepLoggingOnly' &&
+          m.message === 'Executed features function'
+      )
+      assert.isUndefined(stepLoggingDone.result)
+      const stepBothExec = messages.find(
+        m =>
+          m.function === 'stepBoth' &&
+          m.message === 'Executing features function'
+      )
+      assert.isUndefined(stepBothExec.args)
+      const anonExec = messages.find(
+        m =>
+          m.function === 'parentFn' &&
+          m.message === 'Executing features function'
+      )
+      assert.deepInclude(anonExec.ids, { reqId: 'req-9' })
+    })
+
+    it('should support FunctionLogger.wrapFunctionCall() with args and logging options', () => {
+      const { context, logger, mockLogMethod } = _getMockLogger()
+      const funcLogger = logger
+        .getLogger(context)
+        .getDomainLogger('app')
+        .getLayerLogger('features')
+        .getInnerLogger('parentFn')
+
+      const actual = funcLogger.wrapFunctionCall(
+        'helperFn',
+        (_log, x: string) => `${x}-done`,
+        {
+          args: ['val'],
+          logging: { omitResponse: true },
+        }
+      )
+      const actualNoArgs = funcLogger.wrapFunctionCall(
+        'helperFnNoArgs',
+        () => 'no-args-done',
+        {
+          logging: { omitResponse: true },
+        }
+      )
+      const expected = 'val-done'
+      assert.equal(actual, expected)
+      assert.equal(actualNoArgs, 'no-args-done')
+      const executed = mockLogMethod
+        .getCalls()
+        .map(c => c.args[0])
+        .find(
+          m =>
+            m.function === 'helperFn' &&
+            m.message === 'Executed features function'
+        )
+      assert.isUndefined(executed.result)
+    })
+
+    it('should return undefined from OTel formatResult when response filter yields undefined', () => {
+      const formatResults: unknown[] = []
+      const fakeOtel = {
+        runWithTraceAndMetrics: (opts: any, fn: () => unknown) => {
+          const result = fn()
+          formatResults.push(opts.wrapSpanEvents.formatResult(result))
+          return result
+        },
+      }
+      const { context, logger } = _getMockLogger({
+        services: {
+          [CoreNamespace.otel]: fakeOtel,
+        },
+      })
+      const layerLogger = logger
+        .getLogger(context)
+        .getDomainLogger('app')
+        .getLayerLogger('features')
+      const wrapped = layerLogger._logWrapSync(
+        'filteredOut',
+        () => 'primitive-result',
+        undefined,
+        { includeResponse: ['id'] }
+      )
+      wrapped()
+      assert.deepEqual(formatResults, [undefined])
+    })
+  })
 })

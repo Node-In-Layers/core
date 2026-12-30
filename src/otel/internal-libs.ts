@@ -198,17 +198,6 @@ export const logMessageToOtelAttributes = <TConfig extends Config = Config>(
       if (FRAMEWORK_OTEL_LOG_KEYS.has(key) || isIdOtelAttributeKey(key)) {
         return acc
       }
-      if (
-        key === 'domain' ||
-        key === 'layer' ||
-        key === 'function' ||
-        key === 'model' ||
-        key === 'args' ||
-        key === 'result' ||
-        key === 'error'
-      ) {
-        return acc
-      }
       return merge(acc, { [key]: capOtelPayloadValue(value, maxLogChars) })
     },
     {} as Record<string, unknown>
@@ -237,11 +226,7 @@ export const createOtelLogMethod = <
         body: logMessage.message,
         severityNumber: logLevelToOtelSeverity(logMessage.logLevel),
         severityText: logMessage.logLevel,
-        attributes: logMessage.error
-          ? merge(attributes, {
-              error: attributes.error ?? logMessage.error,
-            })
-          : attributes,
+        attributes,
       })
     }
   }

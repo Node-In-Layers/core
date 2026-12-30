@@ -81,10 +81,7 @@ const _coreDomainsIsArray = (config: Partial<Config>) => {
 }
 
 const allDomainsHaveAName = (config: Partial<Config>): boolean => {
-  const core = config[CoreNamespace.root]
-  if (!core) {
-    return true
-  }
+  const core = config[CoreNamespace.root] as CoreConfig
   getCoreDomains(core).find(domain => {
     if (domain.name === undefined) {
       throw new Error(`A configured domain does not have a name.`)

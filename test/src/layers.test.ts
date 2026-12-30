@@ -1233,6 +1233,80 @@ describe('/src/layers.ts', () => {
             assert.equal(log.args[0].layer, 'features')
           })
         })
+
+        it('should expose getModel() on feature-level model cruds', async () => {
+          const input = customFactoryConfig()
+          const instance = features.create(_setup(input) as any)
+          const layers = await instance.loadLayers()
+          const actual =
+            layers.features.domain1.cruds.Model1.getModel().getModelDefinition()
+              .pluralName
+          const expected = 'Model1'
+          assert.equal(actual, expected)
+        })
+
+        it('should filter modelCrudsFactory overrides by layer', async () => {
+          const customFactory = sinon
+            .stub()
+            .returns({ create: () => 'features-only-custom' })
+          const input = customFactoryConfig([
+            {
+              layer: 'features',
+              factory: customFactory,
+            },
+          ])
+          const instance = features.create(_setup(input) as any)
+          const layers = await instance.loadLayers()
+          const actual = {
+            featureCreate: layers.features.domain1.cruds.Model1.create(),
+            serviceIsDefault:
+              layers.services.domain1.cruds.Model1.create !==
+              layers.features.domain1.cruds.Model1.create,
+          }
+          const expected = {
+            featureCreate: 'features-only-custom',
+            serviceIsDefault: true,
+          }
+          assert.deepEqual(actual, expected)
+        })
+
+        it('should filter modelCrudsFactory overrides by domain', async () => {
+          const otherDomainFactory = sinon
+            .stub()
+            .returns({ create: () => 'other-domain-custom' })
+          const matchingDomainFactory = sinon
+            .stub()
+            .returns({ create: () => 'domain1-custom' })
+          const input = customFactoryConfig([
+            {
+              domain: 'otherDomain',
+              factory: otherDomainFactory,
+            },
+            {
+              domain: 'domain1',
+              factory: matchingDomainFactory,
+            },
+          ])
+          const instance = features.create(_setup(input) as any)
+          const layers = await instance.loadLayers()
+          const actual = layers.services.domain1.cruds.Model1.create()
+          const expected = 'domain1-custom'
+          assert.equal(actual, expected)
+          assert.equal(otherDomainFactory.callCount, 0)
+        })
+
+        it('should preserve non-function properties returned by a custom modelCrudsFactory', async () => {
+          const customFactory = sinon.stub().returns({
+            create: () => 'custom',
+            metadata: 'crud-meta',
+          })
+          const input = customFactoryConfig(customFactory)
+          const instance = features.create(_setup(input) as any)
+          const layers = await instance.loadLayers()
+          const actual = layers.services.domain1.cruds.Model1.metadata
+          const expected = 'crud-meta'
+          assert.equal(actual, expected)
+        })
       })
 
       describe('#getModels()', () => {
@@ -1279,6 +1353,278 @@ describe('/src/layers.ts', () => {
             config[CoreNamespace.root].domains[0].CustomModelFactory.called
           )
         })
+
+        it('should throw when modelFactory namespace does not have a services object', async () => {
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              modelFactory: 'missingFactory',
+              domains: [
+                {
+                  name: 'domain1',
+                  models: {
+                    Model1: {
+                      create: props =>
+                        props.Model({
+                          pluralName: 'Model1',
+                          namespace: 'domain1',
+                          properties: { id: PrimaryKeyUuidProperty() },
+                        }),
+                    },
+                  },
+                  services: { create: () => ({}) },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.full,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          const actual = await instance
+            .loadLayers()
+            .then(() => undefined)
+            .catch(err => err.message)
+          const expected =
+            'Namespace missingFactory does not have a services object'
+          assert.equal(actual, expected)
+        })
+
+        it('should throw when modelFactory services object does not have getModelProps', async () => {
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              modelFactory: 'noPropsDomain',
+              domains: [
+                {
+                  name: 'noPropsDomain',
+                  services: { create: () => ({}) },
+                } as any,
+                {
+                  name: 'domain1',
+                  models: {
+                    Model1: {
+                      create: props =>
+                        props.Model({
+                          pluralName: 'Model1',
+                          namespace: 'domain1',
+                          properties: { id: PrimaryKeyUuidProperty() },
+                        }),
+                    },
+                  },
+                  services: { create: () => ({}) },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.full,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          const actual = await instance
+            .loadLayers()
+            .then(() => undefined)
+            .catch(err => err.message)
+          const expected =
+            'Namespace noPropsDomain does not have a services object with a getModelProps(context: ServicesContext) function'
+          assert.equal(actual, expected)
+        })
+
+        it('should use customModelFactory when configured with a string namespace', async () => {
+          const customGetModelProps = sinon.stub().returns({
+            Model,
+            fetcher: DoNothingFetcher,
+          })
+          const servicesCreate = sinon.stub().returns({})
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              customModelFactory: {
+                domain1: {
+                  Model1: 'customMfDomain',
+                },
+              },
+              domains: [
+                {
+                  name: 'customMfDomain',
+                  services: {
+                    create: () => ({
+                      getModelProps: customGetModelProps,
+                    }),
+                  },
+                } as any,
+                {
+                  name: 'domain1',
+                  models: {
+                    Model1: {
+                      create: props =>
+                        props.Model({
+                          pluralName: 'Model1',
+                          namespace: 'domain1',
+                          properties: { id: PrimaryKeyUuidProperty() },
+                        }),
+                    },
+                  },
+                  services: { create: servicesCreate },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.full,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          await instance.loadLayers()
+          const models = servicesCreate
+            .getCall(0)
+            .args[0].models['domain1'].getModels()
+          const actual = {
+            callCount: customGetModelProps.callCount,
+            pluralName: models.Model1.getModelDefinition().pluralName,
+          }
+          const expected = {
+            callCount: 1,
+            pluralName: 'Model1',
+          }
+          assert.deepEqual(actual, expected)
+        })
+
+        it('should use customModelFactory with extra args when configured with a tuple', async () => {
+          const customGetModelProps = sinon.stub().returns({
+            Model,
+            fetcher: DoNothingFetcher,
+          })
+          const servicesCreate = sinon.stub().returns({})
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              customModelFactory: {
+                domain1: {
+                  Model1: ['customMfDomain', 'logDatabase'],
+                },
+              },
+              domains: [
+                {
+                  name: 'customMfDomain',
+                  services: {
+                    create: () => ({
+                      getModelProps: customGetModelProps,
+                    }),
+                  },
+                } as any,
+                {
+                  name: 'domain1',
+                  models: {
+                    Model1: {
+                      create: props =>
+                        props.Model({
+                          pluralName: 'Model1',
+                          namespace: 'domain1',
+                          properties: { id: PrimaryKeyUuidProperty() },
+                        }),
+                    },
+                  },
+                  services: { create: servicesCreate },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.full,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          await instance.loadLayers()
+          servicesCreate.getCall(0).args[0].models['domain1'].getModels()
+          const actual = customGetModelProps.getCall(0).args[1]
+          const expected = 'logDatabase'
+          assert.equal(actual, expected)
+        })
+
+        it('should throw when customModelFactory points to a namespace without getModelProps', async () => {
+          const servicesCreate = sinon.stub().returns({})
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              customModelFactory: {
+                domain1: {
+                  Model1: 'missingCustomMf',
+                },
+              },
+              domains: [
+                {
+                  name: 'domain1',
+                  models: {
+                    Model1: {
+                      create: props =>
+                        props.Model({
+                          pluralName: 'Model1',
+                          namespace: 'domain1',
+                          properties: { id: PrimaryKeyUuidProperty() },
+                        }),
+                    },
+                  },
+                  services: { create: servicesCreate },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.full,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          await instance.loadLayers()
+          const actual = () =>
+            servicesCreate.getCall(0).args[0].models['domain1'].getModels()
+          const expected =
+            'Configuration requires that Model named Model1 receive a model props from missingCustomMf'
+          assert.throws(actual, expected)
+        })
+
+        it('should throw when a model constructor does not have a create function', async () => {
+          const servicesCreate = sinon.stub().returns({})
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                {
+                  name: 'domain1',
+                  models: {
+                    BrokenModel: {} as any,
+                  },
+                  services: { create: servicesCreate },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.full,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          await instance.loadLayers()
+          const actual = () =>
+            servicesCreate.getCall(0).args[0].models['domain1'].getModels()
+          const expected = 'Model constructor must have a create function'
+          assert.throws(actual, expected)
+        })
+
         describe('#getModel()', () => {
           it('should pass domain1 models via the getModel to domain2 models', async () => {
             const config = modelsConfig1()
@@ -1295,7 +1641,41 @@ describe('/src/layers.ts', () => {
               .args[0].getModel('domain1', 'Model1')()
               .getModelDefinition().pluralName
             const expected = 'Model1'
-            assert.isOk(expected)
+            assert.equal(actual, expected)
+          })
+
+          it('should throw when namespace does not exist or has no models', async () => {
+            const input = modelsConfig1()
+            const instance = features.create(_setup(input) as any)
+            await instance.loadLayers()
+            input[CoreNamespace.root].domains[1].create.services
+              .getCall(0)
+              .args[0].models['domain2'].getModels()
+            const getModelFn =
+              input[CoreNamespace.root].domains[1].models.Model2.create.getCall(
+                0
+              ).args[0].getModel
+            const actual = () => getModelFn('missingNamespace', 'Model1')
+            const expected =
+              'A domain with models does not exist for namespace missingNamespace'
+            assert.throws(actual, expected)
+          })
+
+          it('should throw when model name does not exist in namespace', async () => {
+            const input = modelsConfig1()
+            const instance = features.create(_setup(input) as any)
+            await instance.loadLayers()
+            input[CoreNamespace.root].domains[1].create.services
+              .getCall(0)
+              .args[0].models['domain2'].getModels()
+            const getModelFn =
+              input[CoreNamespace.root].domains[1].models.Model2.create.getCall(
+                0
+              ).args[0].getModel
+            const actual = () => getModelFn('domain1', 'MissingModel')
+            const expected =
+              'A model named MissingModel does not exist for namespace domain1'
+            assert.throws(actual, expected)
           })
         })
       })
@@ -2932,6 +3312,93 @@ describe('/src/layers.ts', () => {
           await instance.dispose()
 
           assert.equal(disposeStub.callCount, 1)
+        })
+      })
+
+      describe('async layer creation', () => {
+        it('should await async create() on a regular layer', async () => {
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                {
+                  name: 'domain1',
+                  services: {
+                    create: async () => ({
+                      ping: () => 'pong',
+                    }),
+                  },
+                } as any,
+              ],
+              layerOrder: ['services'],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          const layers = await instance.loadLayers()
+          const actual = layers.services.domain1.ping()
+          const expected = 'pong'
+          assert.equal(actual, expected)
+        })
+
+        it('should await async create() on a composite layer', async () => {
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                {
+                  name: 'domain1',
+                  layerA: {
+                    create: async () => ({
+                      ping: () => 'composite-pong',
+                    }),
+                  },
+                } as any,
+              ],
+              layerOrder: [['layerA', 'layerB']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          const layers = await instance.loadLayers()
+          const actual = (layers as any).layerA.domain1.ping()
+          const expected = 'composite-pong'
+          assert.equal(actual, expected)
+        })
+
+        it('should default to empty object when async create() on a composite layer resolves to undefined', async () => {
+          const input: Config = {
+            environment: 'unit-test',
+            systemName: 'nil-core',
+            [CoreNamespace.root]: {
+              domains: [
+                {
+                  name: 'domain1',
+                  layerA: {
+                    create: async () => undefined as any,
+                  },
+                } as any,
+              ],
+              layerOrder: [['layerA', 'layerB']],
+              logging: {
+                logFormat: LogFormat.json,
+                logLevel: LogLevelNames.silent,
+              },
+            },
+          }
+          const instance = features.create(_setup(input) as any)
+          const layers = await instance.loadLayers()
+          const actual = (layers as any).layerA.domain1
+          const expected = {}
+          assert.deepEqual(actual, expected)
         })
       })
     })

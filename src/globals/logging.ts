@@ -218,7 +218,6 @@ const createScopedLoggerCore = (
   baseLogger: Logger,
   scopeName: string,
   crossLayerProps: CrossLayerProps | undefined,
-  additionalData: Record<string, any> | undefined,
   createFunctionCallId: boolean
 ) => {
   const scoped = createFunctionCallId
@@ -227,10 +226,7 @@ const createScopedLoggerCore = (
   const withScope = scoped.applyData({
     function: scopeName,
   })
-  const withLogging = withScope.applyData(
-    combineLoggingProps(withScope, crossLayerProps)
-  )
-  return additionalData ? withLogging.applyData(additionalData) : withLogging
+  return withScope.applyData(combineLoggingProps(withScope, crossLayerProps))
 }
 
 const normalizeWrapStepArgs = <T>(
@@ -259,7 +255,6 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
   idBranchParent: Logger,
   scopeName: string,
   templateCrossLayer: CrossLayerProps | undefined,
-  templateAdditionalData: Record<string, any> | undefined,
   logLevelGetter: GetFunctionWrapLogLevel,
   createFunctionCallId = true
 ): FunctionLogger => {
@@ -267,7 +262,6 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
     idBranchParent,
     scopeName,
     templateCrossLayer,
-    templateAdditionalData,
     createFunctionCallId
   )
 
@@ -339,7 +333,6 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
       templateCore,
       childName,
       clp,
-      undefined,
       logLevelGetter,
       true
     )
@@ -353,7 +346,6 @@ const buildExtendedFunctionLogger = <TConfig extends Config = Config>(
       templateCore,
       innerName,
       clp,
-      undefined,
       logLevelGetter,
       false
     )
@@ -580,7 +572,6 @@ const _layerLogger = <TConfig extends Config = Config>(
       theLogger,
       functionName,
       crossLayerProps,
-      undefined,
       logLevelGetter,
       true
     )
@@ -597,7 +588,6 @@ const _layerLogger = <TConfig extends Config = Config>(
       theLogger,
       functionName,
       crossLayerProps,
-      undefined,
       logLevelGetter,
       false
     )

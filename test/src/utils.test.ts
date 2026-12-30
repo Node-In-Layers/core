@@ -1,9 +1,12 @@
+import { describe, it } from 'mocha'
 import { assert } from 'chai'
 import sinon from 'sinon'
 import {
   wrap,
   promiseWrap,
+  memoizeValue,
   memoizeValueSync,
+  requiresInitialization,
   timeCacheAsync,
   maybe,
   state,
@@ -84,17 +87,97 @@ describe('/src/utils.ts', () => {
       assert.equal(stackObj.pop(), undefined)
     })
   })
-  describe('#timeCacheAsync()', { timeout: 5000 }, () => {
-    it('should call the function twice when lazy called twice', () => {
-      const func = sinon.stub().returns(5)
-      const cached = timeCacheAsync(1, func)
-      cached()
-      cached()
-      return new Promise(resolve => setTimeout(resolve, 2000))
-      cached()
-      const actual = func.callCount
-      const expected = 2
-      assert.equal(actual, expected)
+  describe('#timeCacheAsync()', () => {
+    it('should return cached value without re-calling method before TTL expires', async () => {
+      const input = {
+        ttlSecondsFromNow: 60,
+        method: sinon.stub().resolves(5),
+      }
+      const cached = timeCacheAsync(input.ttlSecondsFromNow, input.method)
+      const first = await cached()
+      const second = await cached()
+      const actual = {
+        first,
+        second,
+        callCount: input.method.callCount,
+      }
+      const expected = {
+        first: 5,
+        second: 5,
+        callCount: 1,
+      }
+      assert.deepEqual(actual, expected)
+    })
+
+    it('should re-call method when TTL has expired', async () => {
+      const input = {
+        ttlSecondsFromNow: -1,
+        method: sinon
+          .stub()
+          .onFirstCall()
+          .resolves(5)
+          .onSecondCall()
+          .resolves(6),
+      }
+      const cached = timeCacheAsync(input.ttlSecondsFromNow, input.method)
+      const first = await cached()
+      const second = await cached()
+      const actual = {
+        first,
+        second,
+        callCount: input.method.callCount,
+      }
+      const expected = {
+        first: 5,
+        second: 6,
+        callCount: 2,
+      }
+      assert.deepEqual(actual, expected)
+    })
+  })
+  describe('#memoizeValue()', () => {
+    it('should invoke async method once and return cached value on subsequent calls', async () => {
+      const input = sinon.stub().resolves(42)
+      const memoized = memoizeValue(input)
+      const first = await memoized()
+      const second = await memoized()
+      const actual = {
+        first,
+        second,
+        callCount: input.callCount,
+      }
+      const expected = {
+        first: 42,
+        second: 42,
+        callCount: 1,
+      }
+      assert.deepEqual(actual, expected)
+    })
+  })
+  describe('#requiresInitialization()', () => {
+    it('should throw when getInstance() is called before initialize()', () => {
+      const input = requiresInitialization(async () => ({ ok: true }))
+      const actual = () => input.getInstance()
+      const expected = 'Instance not initialized'
+      assert.throws(actual, expected)
+    })
+
+    it('should return initialized instance and report isInitialized() true after initialize()', async () => {
+      const expectedInstance = { ok: true }
+      const input = requiresInitialization(async () => expectedInstance)
+      const beforeInit = input.isInitialized()
+      await input.initialize()
+      const actual = {
+        beforeInit,
+        afterInit: input.isInitialized(),
+        instance: input.getInstance(),
+      }
+      const expected = {
+        beforeInit: false,
+        afterInit: true,
+        instance: expectedInstance,
+      }
+      assert.deepEqual(actual, expected)
     })
   })
   describe('#memorizeValueSync()', () => {

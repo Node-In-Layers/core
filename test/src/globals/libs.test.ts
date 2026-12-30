@@ -91,6 +91,42 @@ describe('/src/globals/libs.ts', () => {
       const truncated = capForLogging(obj, 50)
       assert.property(truncated, '[truncated]')
     })
+
+    it('should return Date instances unchanged', () => {
+      const input = new Date('2025-01-01T00:00:00.000Z')
+      const actual = capForLogging(input)
+      assert.strictEqual(actual, input)
+    })
+
+    it('should handle unserializable values like BigInt inside arrays', () => {
+      const input = [BigInt(1)]
+      const actual = capForLogging(input, 50)
+      const expected = [BigInt(1)]
+      assert.deepEqual(actual, expected)
+    })
+
+    it('should return shrunk object with [truncated] note when it fits within maxSize', () => {
+      const input = Array.from({ length: 50 }).reduce<Record<string, string>>(
+        (acc, _, i) => Object.assign({}, acc, { [`k${i}`]: 'x'.repeat(20) }),
+        {}
+      )
+      const actual = capForLogging(input, 400) as Record<string, unknown>
+      assert.equal(actual['[truncated]'], 'original keys: 50')
+      assert.isAtMost(JSON.stringify(actual).length, 400)
+    })
+
+    it('should wrap non-object shrunk result under _value when truncating at max depth', () => {
+      const input = Array.from({ length: 20 }).reduce<Record<string, string>>(
+        (acc, _, i) => Object.assign({}, acc, { [`k${i}`]: 'x'.repeat(20) }),
+        {}
+      )
+      const actual = capForLogging(input, 200, 18) as Record<string, unknown>
+      const expected = {
+        _value: '[MaxDepth]',
+        '[truncated]': 'original keys: 20',
+      }
+      assert.deepEqual(actual, expected)
+    })
   })
 
   describe('#extractCrossLayerProps()', () => {

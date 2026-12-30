@@ -1,5 +1,8 @@
+import { describe, it } from 'mocha'
 import { assert } from 'chai'
+import { z } from 'zod'
 import {
+  getCoreDomains,
   getEffectiveIgnoreLayerFunctions,
   isDomainIgnored,
   isLayerFunctionIgnored,
@@ -7,15 +10,176 @@ import {
   isModelCrudsFunctionIgnored,
   isModelCrudsIgnored,
   resolveSanitizeLoggingOptions,
+  validateConfig,
+  validateDomainConfigs,
 } from '../../src/internal-libs.js'
 import {
   Config,
+  CoreConfig,
   CoreNamespace,
+  Domain,
   LogFormat,
   LogLevelNames,
 } from '../../src/types.js'
 
 describe('/src/internal-libs.ts', () => {
+  describe('#getCoreDomains()', () => {
+    it('should throw when domains and apps are both absent', () => {
+      const input = {
+        layerOrder: ['services'],
+        logging: {
+          logFormat: LogFormat.json,
+          logLevel: LogLevelNames.silent,
+        },
+      } as CoreConfig
+      const actual = () => getCoreDomains(input)
+      const expected = `${CoreNamespace.root}.domains (or deprecated apps) must be a non-empty array`
+      assert.throws(actual, expected)
+    })
+
+    it('should throw when domains is an empty array', () => {
+      const input: CoreConfig = {
+        domains: [],
+        layerOrder: ['services'],
+        logging: {
+          logFormat: LogFormat.json,
+          logLevel: LogLevelNames.silent,
+        },
+      }
+      const actual = () => getCoreDomains(input)
+      const expected = `${CoreNamespace.root}.domains (or deprecated apps) must be a non-empty array`
+      assert.throws(actual, expected)
+    })
+  })
+
+  describe('#validateConfig()', () => {
+    it('should throw when domains is not an array', () => {
+      const input = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        [CoreNamespace.root]: {
+          domains: 'not-an-array' as any,
+          layerOrder: ['services', 'features'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = () => validateConfig(input)
+      const expected = `${CoreNamespace.root}.domains must be an array`
+      assert.throws(actual, expected)
+    })
+
+    it('should throw when logFormat is neither an array nor a string', () => {
+      const input = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        [CoreNamespace.root]: {
+          domains: [{ name: 'testme' }],
+          layerOrder: ['services', 'features'],
+          logging: {
+            logFormat: 123 as any,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = () => validateConfig(input)
+      const expected = 'logFormat must be an array or a string'
+      assert.throws(actual, expected)
+    })
+  })
+
+  describe('#validateDomainConfigs()', () => {
+    it('should format root-level schema issues with (root) path', () => {
+      const rootSchema = z.looseObject({}).refine(() => false, {
+        message: 'root config invalid',
+      })
+      const domains: readonly Domain[] = [
+        {
+          name: 'billing',
+          config: {
+            schema: rootSchema,
+          },
+        },
+      ]
+      const input: Config = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        [CoreNamespace.root]: {
+          domains,
+          layerOrder: ['services'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = () => validateDomainConfigs(input, domains)
+      const expected =
+        'Domain billing config is invalid: (root): root config invalid'
+      assert.throws(actual, expected)
+    })
+
+    it('should fall back to default message when schema error has no issues property', () => {
+      const domains: readonly Domain[] = [
+        {
+          name: 'billing',
+          config: {
+            schema: {
+              safeParse: () => ({ success: false, error: {} }),
+            } as any,
+          },
+        },
+      ]
+      const input: Config = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        [CoreNamespace.root]: {
+          domains,
+          layerOrder: ['services'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = () => validateDomainConfigs(input, domains)
+      const expected =
+        'Domain billing config is invalid: schema validation failed'
+      assert.throws(actual, expected)
+    })
+
+    it('should fall back to default message when schema error has empty issues array', () => {
+      const domains: readonly Domain[] = [
+        {
+          name: 'billing',
+          config: {
+            schema: {
+              safeParse: () => ({ success: false, error: { issues: [] } }),
+            } as any,
+          },
+        },
+      ]
+      const input: Config = {
+        systemName: 'nil-core',
+        environment: 'unit-test',
+        [CoreNamespace.root]: {
+          domains,
+          layerOrder: ['services'],
+          logging: {
+            logFormat: LogFormat.full,
+            logLevel: LogLevelNames.silent,
+          },
+        },
+      }
+      const actual = () => validateDomainConfigs(input, domains)
+      const expected =
+        'Domain billing config is invalid: schema validation failed'
+      assert.throws(actual, expected)
+    })
+  })
+
   describe('#getEffectiveIgnoreLayerFunctions()', () => {
     it('should include default otel services ignore without mutating config', () => {
       const configured = { 'myDomain.services': true }
@@ -184,6 +348,20 @@ describe('/src/internal-libs.ts', () => {
         isLayerFunctionIgnored(input, 'my.dotted.domain', 'services', 'otherFn')
       )
     })
+
+    it('should return true when the entire layer is ignored', () => {
+      const input = {
+        'myDomain.services': true,
+      }
+      const actual = isLayerFunctionIgnored(
+        input,
+        'myDomain',
+        'services',
+        'anyFn'
+      )
+      const expected = true
+      assert.equal(actual, expected)
+    })
   })
 
   describe('#isModelCrudsIgnored() and #isModelCrudsFunctionIgnored()', () => {
@@ -261,6 +439,40 @@ describe('/src/internal-libs.ts', () => {
           'create'
         )
       )
+    })
+
+    it('should match flat model object entries for a specific CRUD operation', () => {
+      const input = {
+        'myDomain.services.ModelA': {
+          create: true,
+        },
+      }
+      const actual = isModelCrudsFunctionIgnored(
+        input,
+        'myDomain',
+        'services',
+        'ModelA',
+        'create'
+      )
+      const expected = true
+      assert.equal(actual, expected)
+    })
+
+    it('should match flat wildcard-layer model object entries for a specific CRUD operation', () => {
+      const input = {
+        'myDomain.*.ModelA': {
+          delete: true,
+        },
+      }
+      const actual = isModelCrudsFunctionIgnored(
+        input,
+        'myDomain',
+        'features',
+        'ModelA',
+        'delete'
+      )
+      const expected = true
+      assert.equal(actual, expected)
     })
   })
 

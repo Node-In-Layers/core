@@ -1,11 +1,19 @@
 import { assert } from 'chai'
 import * as sinon from 'sinon'
-import { createModelCruds } from '../../../src/models/internal-libs.js'
+import {
+  createKeyModelName,
+  createModelCruds,
+  getForeignKeyProperty,
+  getPrimaryKeyGenerator,
+  getPrimaryKeyProperty,
+} from '../../../src/models/internal-libs.js'
+import { CoreNamespace } from '../../../src/types.js'
 import {
   DataDescription,
   OrmModel,
   OrmModelInstance,
   OrmSearch,
+  PropertyType,
   ToObjectResult,
 } from 'functional-models'
 
@@ -180,6 +188,78 @@ describe('/src/models/internal-libs.ts', () => {
         await cruds.retrieve('1')
         assert.isTrue(modelStub.retrieve.calledOnce)
       })
+
+      it('should invoke override for retrieve when provided', async () => {
+        const overrideRetrieve = sinon.stub().resolves(instanceStub)
+        const cruds = createModelCruds<TestData>(modelStub, {
+          overrides: { retrieve: overrideRetrieve },
+        })
+        const crossLayerProps = { logging: { ids: [{ reqId: 'r1' }] } }
+        const actual = await cruds.retrieve('1', crossLayerProps)
+        assert.strictEqual(actual, instanceStub)
+        assert.isTrue(overrideRetrieve.calledOnceWith('1', crossLayerProps))
+        assert.isFalse(modelStub.retrieve.called)
+      })
+
+      it('should invoke override for search when provided', async () => {
+        const searchResult = { instances: [instanceStub], page: undefined }
+        const overrideSearch = sinon.stub().resolves(searchResult)
+        const cruds = createModelCruds<TestData>(modelStub, {
+          overrides: { search: overrideSearch },
+        })
+        const query = { query: [] } as OrmSearch
+        const actual = await cruds.search(query)
+        assert.deepEqual(actual, searchResult)
+        assert.isTrue(overrideSearch.calledOnceWith(query, undefined))
+        assert.isFalse(modelStub.search.called)
+      })
+
+      it('should invoke override for bulkInsert when provided', async () => {
+        const overrideBulkInsert = sinon.stub().resolves()
+        const cruds = createModelCruds<TestData>(modelStub, {
+          overrides: { bulkInsert: overrideBulkInsert },
+        })
+        const rows = [{ id: '1', name: 'a' }]
+        const actual = await cruds.bulkInsert(rows)
+        assert.isUndefined(actual)
+        assert.isTrue(overrideBulkInsert.calledOnceWith(rows, undefined))
+        assert.isFalse(modelStub.bulkInsert.called)
+      })
+
+      it('should invoke override for bulkDelete when provided', async () => {
+        const overrideBulkDelete = sinon.stub().resolves()
+        const cruds = createModelCruds<TestData>(modelStub, {
+          overrides: { bulkDelete: overrideBulkDelete },
+        })
+        const keys = ['1', '2']
+        const actual = await cruds.bulkDelete(keys)
+        assert.isUndefined(actual)
+        assert.isTrue(overrideBulkDelete.calledOnceWith(keys, undefined))
+        assert.isFalse(modelStub.bulkDelete.called)
+      })
+
+      it('should invoke override for update when provided', async () => {
+        const overrideUpdate = sinon.stub().resolves(instanceStub)
+        const cruds = createModelCruds<TestData>(modelStub, {
+          overrides: { update: overrideUpdate },
+        })
+        const data = { id: '1', name: 'updated' }
+        const actual = await cruds.update('1', data)
+        assert.strictEqual(actual, instanceStub)
+        assert.isTrue(overrideUpdate.calledOnceWith('1', data, undefined))
+        assert.isFalse(modelStub.create.called)
+      })
+
+      it('should invoke override for delete when provided', async () => {
+        const overrideDelete = sinon.stub().resolves()
+        const cruds = createModelCruds<TestData>(modelStub, {
+          overrides: { delete: overrideDelete },
+        })
+        const actual = await cruds.delete('1')
+        assert.isUndefined(actual)
+        assert.isTrue(overrideDelete.calledOnceWith('1', undefined))
+        assert.isFalse(modelStub.delete.called)
+      })
     })
 
     describe('edge cases', () => {
@@ -200,6 +280,107 @@ describe('/src/models/internal-libs.ts', () => {
         assert.isFunction(cruds.delete)
         assert.isFunction(cruds.search)
       })
+    })
+  })
+
+  describe('#createKeyModelName()', () => {
+    it('should combine domain and plural model name with a slash', () => {
+      const actual = createKeyModelName('auth', 'Users')
+      const expected = 'auth/Users'
+      assert.equal(actual, expected)
+    })
+  })
+
+  describe('#getPrimaryKeyGenerator()', () => {
+    it('should return the model-specific generator when configured', () => {
+      const modelGen = () => 'model-id'
+      const defaultGen = () => 'default-id'
+      const context = {
+        config: {
+          [CoreNamespace.root]: {
+            modelNameToPrimaryKeyGenerator: {
+              'auth/Users': modelGen,
+            },
+            primaryKeyGenerator: defaultGen,
+          },
+        },
+      } as any
+      const actual = getPrimaryKeyGenerator(context, 'auth', 'Users')
+      assert.strictEqual(actual, modelGen)
+    })
+
+    it('should fall back to default primaryKeyGenerator when model-specific entry is missing', () => {
+      const defaultGen = () => 'default-id'
+      const context = {
+        config: {
+          [CoreNamespace.root]: {
+            primaryKeyGenerator: defaultGen,
+          },
+        },
+      } as any
+      const actual = getPrimaryKeyGenerator(context, 'auth', 'Users')
+      assert.strictEqual(actual, defaultGen)
+    })
+  })
+
+  describe('#getPrimaryKeyProperty()', () => {
+    it('should create a PrimaryKeyProperty with resolved dataType and generator', () => {
+      const generator = () => 'pk-1'
+      const context = {
+        config: {
+          [CoreNamespace.root]: {
+            modelNameToIdPropertyType: {
+              'auth/Users': PropertyType.Text,
+            },
+            modelNameToPrimaryKeyGenerator: {
+              'auth/Users': generator,
+            },
+          },
+        },
+      } as any
+      const prop = getPrimaryKeyProperty(context)('auth', 'Users', {
+        required: true,
+      })
+      const actual = {
+        propertyType: prop.getPropertyType(),
+        required: (prop.getConfig() as Record<string, unknown>).required,
+        dataType: (prop.getConfig() as Record<string, unknown>).dataType,
+      }
+      const expected = {
+        propertyType: PropertyType.Text,
+        required: true,
+        dataType: PropertyType.Text,
+      }
+      assert.deepEqual(actual, expected)
+    })
+  })
+
+  describe('#getForeignKeyProperty()', () => {
+    it('should create a ForeignKeyProperty with resolved dataType', () => {
+      const context = {
+        config: {
+          [CoreNamespace.root]: {
+            modelNameToIdPropertyType: {
+              'auth/Users': PropertyType.Integer,
+            },
+          },
+        },
+      } as any
+      const fakeModel = { getName: () => 'Users' } as any
+      const prop = getForeignKeyProperty(context)('auth', 'Users', fakeModel, {
+        required: true,
+      })
+      const actual = {
+        propertyType: prop.getPropertyType(),
+        required: (prop.getConfig() as Record<string, unknown>).required,
+        dataType: (prop.getConfig() as Record<string, unknown>).dataType,
+      }
+      const expected = {
+        propertyType: PropertyType.Integer,
+        required: true,
+        dataType: PropertyType.Integer,
+      }
+      assert.deepEqual(actual, expected)
     })
   })
 })

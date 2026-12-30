@@ -5,10 +5,13 @@ import { describe, it } from 'mocha'
 import z from 'zod'
 import {
   combineCrossLayerProps,
+  createCrossLayerProps,
   crossLayerPropsWithLoggingOverrides,
   crossLayerPropsWithOtelBaggage,
   getFunctionLoggingOptions,
+  getModel,
   getOtelBaggageFromCrossLayerProps,
+  getOtelForwardBaggageFromConfig,
   withLoggingOptions,
   sanitizeLogging,
   annotatedFunction,
@@ -247,6 +250,60 @@ describe('/src/libs.ts', () => {
       const base = crossLayerPropsWithOtelBaggage({ x: '1' })
       const actual = crossLayerPropsWithOtelBaggage(undefined, base)
       assert.isUndefined(actual.logging?.otel)
+    })
+    it('preserves other logging fields when clearing baggage', () => {
+      const input = {
+        logging: {
+          ids: [{ requestId: 'req-1' }],
+          otel: { baggage: { x: '1' } },
+        },
+      }
+      const actual = crossLayerPropsWithOtelBaggage(undefined, input)
+      const expected = {
+        logging: {
+          ids: [{ requestId: 'req-1' }],
+        },
+      }
+      assert.deepEqual(actual, expected)
+    })
+  })
+  describe('#getOtelForwardBaggageFromConfig()', () => {
+    it('should return forwardBaggage option when enabled in config', () => {
+      const input = {
+        environment: 'unit-test',
+        systemName: 'nil-core',
+        [CoreNamespace.root]: {
+          domains: [],
+          layerOrder: ['services'],
+          logging: {
+            logFormat: LogFormat.json,
+            logLevel: LogLevelNames.info,
+            otel: {
+              forwardBaggage: true,
+            },
+          },
+        },
+      }
+      const actual = getOtelForwardBaggageFromConfig(input)
+      const expected = { forwardBaggage: true }
+      assert.deepEqual(actual, expected)
+    })
+    it('should return undefined when forwardBaggage is not enabled in config', () => {
+      const input = {
+        environment: 'unit-test',
+        systemName: 'nil-core',
+        [CoreNamespace.root]: {
+          domains: [],
+          layerOrder: ['services'],
+          logging: {
+            logFormat: LogFormat.json,
+            logLevel: LogLevelNames.info,
+          },
+        },
+      }
+      const actual = getOtelForwardBaggageFromConfig(input)
+      const expected = undefined
+      assert.equal(actual, expected)
     })
   })
   describe('#getLayersUnavailable()', () => {
@@ -1077,6 +1134,41 @@ describe('/src/libs.ts', () => {
       assert.isOk((obj.error.cause as any)?.cause)
     })
 
+    it('should fall back to error code and stringified details when Error has no stack, message, or name', () => {
+      const input = new Error('')
+      input.name = ''
+      input.stack = undefined
+      const actual = createErrorObject('NO_STACK', 'outer-msg', input)
+      const expected = {
+        code: 'CauseError',
+        message: 'CauseError',
+        details: `Error: ${String(input)}`,
+      }
+      assert.deepEqual((actual.error.cause as any).error, expected)
+    })
+
+    it('should include aggregate error summaries for Error and non-Error entries', () => {
+      const errWithStack = new Error('inner-1')
+      const errWithoutStack = new Error('inner-2')
+      errWithoutStack.stack = undefined
+      const errWithoutStackOrMessage = new Error('')
+      errWithoutStackOrMessage.stack = undefined
+      const input = new AggregateError(
+        [errWithStack, errWithoutStack, errWithoutStackOrMessage, 'raw-detail'],
+        'multiple failures'
+      )
+      const actual = createErrorObject('AGG', 'aggregate failed', input)
+      const causeError = (actual.error.cause as any).error
+      const expected = [
+        errWithStack.stack,
+        'Error: inner-2',
+        `Error: ${String(errWithoutStackOrMessage)}`,
+        'raw-detail',
+      ]
+      assert.deepEqual(causeError.data.aggregateErrors, expected)
+      assert.include(causeError.details, 'Inner errors:')
+    })
+
     it('should return the same object', () => {
       const args = {
         args: z.object({ a: z.string() }),
@@ -1121,6 +1213,79 @@ describe('/src/libs.ts', () => {
     it('should throw for unknown log level name', () => {
       // @ts-ignore
       assert.throws(() => getLogLevelNumber('unknown'))
+    })
+  })
+
+  describe('#getModel()', () => {
+    it('should return the model from context.models[domain].getModels()', () => {
+      const fakeModel = { name: 'Books' }
+      const input = {
+        context: {
+          models: {
+            library: {
+              getModels: () => ({
+                Books: fakeModel,
+              }),
+            },
+          },
+        } as any,
+        domain: 'library',
+        modelName: 'Books',
+      }
+      const actual = getModel(input.context, input.domain, input.modelName)
+      const expected = fakeModel
+      assert.strictEqual(actual, expected)
+    })
+
+    it('should throw when domain models getter is missing from context', () => {
+      const input = {
+        context: {} as any,
+        domain: 'library',
+        modelName: 'Books',
+      }
+      const actual = () =>
+        getModel(input.context, input.domain, input.modelName)
+      const expected = 'Model Books not found in domain library'
+      assert.throws(actual, expected)
+    })
+
+    it('should throw when modelName is missing from getModels() result', () => {
+      const input = {
+        context: {
+          models: {
+            library: {
+              getModels: () => ({}),
+            },
+          },
+        } as any,
+        domain: 'library',
+        modelName: 'Books',
+      }
+      const actual = () =>
+        getModel(input.context, input.domain, input.modelName)
+      const expected = 'Model Books not found in domain library'
+      assert.throws(actual, expected)
+    })
+  })
+
+  describe('#createCrossLayerProps()', () => {
+    it('should handle crossLayerProps with flat logging.overrides key and no nested logging object', () => {
+      const input = {
+        logger: {
+          getIds: () => [{ requestId: 'req-1' }],
+        } as any,
+        crossLayerProps: {
+          'logging.overrides': { omitData: true },
+        } as any,
+      }
+      const actual = createCrossLayerProps(input.logger, input.crossLayerProps)
+      const expected = {
+        'logging.overrides': { omitData: true },
+        logging: {
+          ids: [{ requestId: 'req-1' }],
+        },
+      }
+      assert.deepEqual(actual, expected)
     })
   })
 })

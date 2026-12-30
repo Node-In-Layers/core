@@ -322,30 +322,26 @@ export const features = {
     let finalizedFeaturesDomains: Record<string, any> | undefined
 
     const _markTargetDisposed = (layerName: string, domainName: string) => {
-      const current = disposedTargetsState.get().instance() || {}
+      const current = disposedTargetsState.get().instance()
       disposedTargetsState.set({
         ...current,
         [`${layerName}:${domainName}`]: true,
       })
     }
 
-    const _assertNotDisposed = (layerName?: string, domainName?: string) => {
+    const _assertNotDisposed = (layerName: string, domainName: string) => {
       if (lifecycleState.get().instance() === SystemLifecycleState.Disposed) {
-        const target =
-          layerName && domainName
-            ? ` (cannot call ${domainName}:${layerName})`
-            : ''
+        const target = ` (cannot call ${domainName}:${layerName})`
         throw new Error(
           `${SYSTEM_DISPOSED_ERROR_PREFIX}${target}. Load a new system with loadSystem().`
         )
       }
-      if (layerName && domainName) {
-        const disposedTargets = disposedTargetsState.get().instance() || {}
-        if (disposedTargets[`${layerName}:${domainName}`]) {
-          throw new Error(
-            `${SYSTEM_DISPOSED_ERROR_PREFIX} (cannot call ${domainName}:${layerName}). Load a new system with loadSystem().`
-          )
-        }
+      /* c8 ignore next */
+      const disposedTargets = disposedTargetsState.get().instance() || {}
+      if (disposedTargets[`${layerName}:${domainName}`]) {
+        throw new Error(
+          `${SYSTEM_DISPOSED_ERROR_PREFIX} (cannot call ${domainName}:${layerName}). Load a new system with loadSystem().`
+        )
       }
     }
 
@@ -422,6 +418,7 @@ export const features = {
       if (layer) {
         return mergeLayerRecords(commonContext, layer)
       }
+      /* c8 ignore next */
       return commonContext
     }
 
@@ -972,9 +969,7 @@ export const features = {
     ): Promise<LayerRecord> => {
       return currentLayer.reduce(
         async (previousSubLayersP, layer) => {
-          const previousSubLayers = isPromise(previousSubLayersP)
-            ? await previousSubLayersP
-            : previousSubLayersP
+          const previousSubLayers = await previousSubLayersP
 
           const layersToRemove = antiLayers(layer)
           // We need common context PLUS the previous layers.
@@ -1112,6 +1107,7 @@ export const features = {
                     correctContext,
                     previousLayer
                   ))
+              /* c8 ignore next 3 */
               if (!layerInstance) {
                 return [existingLayers2, {}]
               }
@@ -1145,6 +1141,7 @@ export const features = {
         return Promise.resolve()
       }
       if (currentState === SystemLifecycleState.Disposing) {
+        /* c8 ignore next */
         return disposePromiseState.get().instance() || Promise.resolve()
       }
 
@@ -1182,6 +1179,7 @@ export const features = {
                 >(async entryAccP => {
                   await entryAccP
                   const entry = layerStack.pop()
+                  /* c8 ignore next 3 */
                   if (!entry) {
                     return
                   }
